@@ -1,0 +1,104 @@
+//! Opening, saving, creating and leaving worlds.
+
+use super::*;
+
+impl App {
+    pub(super) fn open_world(&mut self, seed: u64) {
+        self.seed = seed;
+        self.world = World::new(seed, self.settings.distance);
+        self.spawn = spawn_point(&self.world);
+        self.debris.clear();
+        if let Some(graphics) = &mut self.graphics {
+            graphics.renderer.clear_chunks();
+        }
+    }
+
+    /// Writes the world being played to disk.
+    pub(super) fn save(&mut self) {
+        self.since_save = 0.0;
+        let Some(dir) = &self.current else { return };
+        let session = &self.session;
+        let player = &session.player;
+        let mut meta = WorldMeta::new(&self.world_name, self.seed, session.mode);
+        meta.time = self.environment.time;
+        meta.weather = self.environment.weather;
+        meta.position = Some(player.position);
+        meta.yaw = player.yaw;
+        meta.pitch = player.pitch;
+        meta.flying = player.flying;
+        meta.health = session.vitals.health;
+        meta.air = session.vitals.air;
+        meta.selected = session.inventory.selected;
+        meta.slots = session.inventory.slots.iter().enumerate().filter_map(|(i, s)| s.map(|s| (i, s))).collect();
+        let edits: Vec<_> = self.world.edits().collect();
+        self.message = match self.store.write(dir, &meta, &edits) {
+            Ok(()) => String::new(),
+            Err(e) => format!("Could not save: {e}"),
+        };
+    }
+
+    pub(super) fn load(&mut self, dir: PathBuf) {
+        let (meta, edits) = match self.store.load(&dir) {
+            Ok(data) => data,
+            Err(e) => {
+                self.message = format!("Could not load: {e}");
+                return;
+            }
+        };
+        self.open_world(meta.seed);
+        self.world.load_edits(&edits);
+
+        let mut session = Session::new(meta.mode, meta.position.unwrap_or(self.spawn));
+        session.player.yaw = meta.yaw;
+        session.player.pitch = meta.pitch;
+        session.player.flying = meta.flying && meta.mode == Mode::Creative;
+        // A world never entered keeps the starting inventory of its mode.
+        if meta.position.is_some() {
+            session.inventory.slots = [None; SLOTS];
+            for &(slot, stack) in &meta.slots {
+                session.inventory.slots[slot] = Some(stack);
+            }
+            session.inventory.upgrade(meta.mode);
+            session.inventory.selected = meta.selected;
+            session.vitals.health = meta.health;
+            session.vitals.air = meta.air;
+        }
+        if session.vitals.dead() {
+            session.respawn(self.spawn);
+        }
+        session.fluids.restore(edits);
+
+        self.session = session;
+        self.environment = Environment::new(meta.time, meta.weather);
+        self.current = Some(dir);
+        self.world_name = meta.name;
+        self.message.clear();
+        self.placed = false;
+        self.since_save = 0.0;
+        self.set_screen(Screen::Playing);
+    }
+
+    pub(super) fn create_world(&mut self) {
+        let typed = self.form.name.trim();
+        let name = if typed.is_empty() { format!("World {}", self.worlds.len() + 1) } else { typed.to_string() };
+        let meta = WorldMeta::new(&name, save::seed_from_text(&self.form.seed), self.form.mode);
+        match self.store.create(&meta) {
+            Ok(dir) => self.load(dir),
+            Err(e) => self.message = format!("Could not create: {e}"),
+        }
+    }
+
+    pub(super) fn leave_world(&mut self) {
+        // Leaving from the death screen: come back alive.
+        if self.session.vitals.dead() {
+            self.session.respawn(self.spawn);
+        }
+        self.save();
+        // Keep the message if the save failed, and stay loaded to try again.
+        if self.message.is_empty() {
+            self.current = None;
+            self.worlds = self.store.list();
+            self.set_screen(Screen::Title);
+        }
+    }
+}

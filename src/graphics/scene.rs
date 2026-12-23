@@ -1,0 +1,221 @@
+//! Turns the game state into what the renderer draws this frame.
+
+use glam::{IVec3, Vec3};
+
+use crate::game::Session;
+use crate::game::sky::{Environment, SkyState, Weather};
+use crate::graphics::fx::{self, Debris, Fall, FxVertex};
+use crate::graphics::models;
+use crate::graphics::renderer::View;
+use crate::storage::settings::Settings;
+use crate::world::World;
+use crate::world::block::Block;
+use crate::world::chunk::HEIGHT;
+use crate::world::worldgen::Biome;
+
+/// Where the camera sits; F3 goes round them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Perspective {
+    #[default]
+    First,
+    Behind,
+    Front,
+}
+
+impl Perspective {
+    pub fn next(self) -> Self {
+        match self {
+            Perspective::First => Perspective::Behind,
+            Perspective::Behind => Perspective::Front,
+            Perspective::Front => Perspective::First,
+        }
+    }
+}
+
+/// Moves the camera back from the head, stopping short of walls.
+fn pull_back(world: &World, from: Vec3, toward: Vec3) -> Vec3 {
+    const FURTHEST: f32 = 4.0;
+    let mut at = from;
+    for i in 1..=(FURTHEST * 10.0) as i32 {
+        let next = from + toward * i as f32 * 0.1;
+        // Keep a little clearance so walls are not clipped into.
+        if world.block((next + toward * 0.25).floor().as_ivec3()).is_solid() {
+            break;
+        }
+        at = next;
+    }
+    at
+}
+
+pub struct Scene {
+    pub view: View,
+    pub sky: SkyState,
+    pub outline: Option<IVec3>,
+    pub fx: Vec<FxVertex>,
+    pub hand: Vec<FxVertex>,
+    pub entities: Vec<FxVertex>,
+}
+
+pub struct Inputs<'a> {
+    pub world: &'a World,
+    pub session: &'a Session,
+    pub environment: &'a Environment,
+    pub debris: &'a Debris,
+    pub settings: &'a Settings,
+    /// Seconds since the program started, for animation.
+    pub time: f32,
+    pub headlamp: bool,
+    pub perspective: Perspective,
+    /// A free camera (eye, direction) instead of the player's, without hand
+    /// or block highlight.
+    pub camera: Option<(Vec3, Vec3)>,
+}
+
+/// Effect colours are stored as screen colours, so convert the light too.
+fn screen_light(linear: Vec3) -> Vec3 {
+    linear.powf(1.0 / 2.2).min(Vec3::splat(1.1))
+}
+
+/// Height below which a column is sheltered from the weather.
+fn shelter(world: &World, x: i32, z: i32) -> f32 {
+    if !world.is_loaded(Vec3::new(x as f32, 0.0, z as f32)) {
+        return HEIGHT as f32 * 2.0;
+    }
+    (0..HEIGHT)
+        .rev()
+        .find(|&y| {
+            let block = world.block(IVec3::new(x, y, z));
+            block != Block::Air && !block.is_plant()
+        })
+        .map_or(0.0, |y| (y + 1) as f32)
+}
+
+pub fn compose(input: Inputs) -> Scene {
+    let Inputs { world, session, environment, debris, settings, time, headlamp, perspective, camera } = input;
+    let first_person = perspective == Perspective::First;
+    let sky = environment.sky();
+    let player = &session.player;
+
+    let (eye, direction) = camera.unwrap_or_else(|| {
+        let direction = player.look_direction();
+        let mut eye = player.eye();
+        if settings.bobbing && first_person {
+            let (side, up) = session.head_bob();
+            eye += direction.cross(Vec3::Y).normalize_or_zero() * side + Vec3::Y * up;
+        }
+        // A short jolt after being hurt.
+        let jolt = session.hurt_level().powi(2) * 0.07;
+        eye += direction.cross(Vec3::Y).normalize_or_zero() * (time * 47.0).sin() * jolt
+            + Vec3::Y * (time * 61.0).cos() * jolt;
+        match perspective {
+            Perspective::First => (eye, direction),
+            Perspective::Behind => (pull_back(world, eye, -direction), direction),
+            Perspective::Front => (pull_back(world, eye, direction), -direction),
+        }
+    });
+
+    let view = View {
+        eye,
+        direction,
+        underwater: world.block(eye.floor().as_ivec3()).is_water(),
+        headlamp,
+        time,
+        radius: world.radius,
+        fov: settings.fov as f32,
+        shadows: settings.shadows,
+        clouds: settings.clouds,
+    };
+
+    let open_air = screen_light(sky.ambient * 0.9 + sky.light_color * 0.45 + Vec3::splat(0.04));
+    let mut effects = Vec::new();
+    let mut outline = None;
+    if camera.is_none()
+        && let Some(hit) = session.target(world)
+    {
+        outline = Some(hit.block);
+        if let Some((cell, progress)) = session.mining
+            && cell == hit.block
+        {
+            fx::crack(&mut effects, cell, progress);
+        }
+    }
+    debris.append(&mut effects, open_air);
+    let snowing = environment.weather == Weather::Snow;
+    let pour =
+        fx::Downpour { strength: environment.rain, storm: environment.storm, snow: if snowing { 1.0 } else { 0.0 } };
+    fx::precipitation(&mut effects, eye, time, pour, open_air, |x, z| {
+        let column = world.generator.column(x, z);
+        let fall = match column.biome {
+            Biome::Desert => Fall::Nothing,
+            _ if snowing => Fall::Snow,
+            Biome::Snowfield => Fall::Snow,
+            Biome::Mountains if column.height > 70 => Fall::Snow,
+            _ => Fall::Rain,
+        };
+        let top = if fall == Fall::Nothing { 0.0 } else { shelter(world, x, z) };
+        (top, fall)
+    });
+
+    if let Some(bolt) = environment.bolt {
+        let (x, z) = (eye.x + bolt.angle.cos() * bolt.distance, eye.z + bolt.angle.sin() * bolt.distance);
+        let height = world.generator.column(x as i32, z as i32).height;
+        fx::lightning(&mut effects, eye, Vec3::new(x, height as f32 + 1.0, z), bolt.seed);
+    }
+
+    let mut hand = Vec::new();
+    if camera.is_none() && first_person {
+        // Dim the hand under cover, so it matches its surroundings.
+        let head = player.eye().floor().as_ivec3();
+        let covered = (head.y + 1..HEIGHT).any(|y| world.block(IVec3::new(head.x, y, head.z)).is_solid());
+        let mut light = if covered { open_air * 0.45 } else { open_air };
+        if headlamp {
+            light = light.max(Vec3::splat(0.75));
+        }
+        let bob = if settings.bobbing { session.head_bob() } else { (0.0, 0.0) };
+        let pose = fx::Pose {
+            held: session.inventory.selected_block(),
+            swing: session.swing,
+            placing: session.placing,
+            equip: session.equip,
+            bob,
+            lift: player.velocity.y,
+            time,
+        };
+        fx::hand(&mut hand, &pose, light.max(Vec3::splat(0.18)));
+    }
+
+    let mut entities = Vec::new();
+    for mob in &session.mobs.list {
+        // Dimmer where something solid is overhead.
+        let at = mob.position.floor().as_ivec3();
+        let covered = (at.y + 2..HEIGHT).any(|y| world.block(IVec3::new(at.x, y, at.z)).is_opaque());
+        let light = if covered { open_air * 0.45 } else { open_air };
+        let far = mob.position.distance_squared(eye) > 22.0 * 22.0;
+        models::mob(&mut entities, mob, light, time, far);
+    }
+
+    for drop in &session.drops.list {
+        fx::dropped(&mut entities, drop, open_air.max(Vec3::splat(0.25)));
+    }
+    if camera.is_none() && !first_person {
+        let figure = models::Figure {
+            position: player.position,
+            yaw: player.yaw,
+            pitch: player.pitch,
+            stride: session.stride,
+            gait: session.bob_amount,
+            swing: session.swing,
+            held: session.inventory.selected_block(),
+            hurt: session.hurt_level(),
+            time,
+            flying: player.flying,
+        };
+        let head = player.eye().floor().as_ivec3();
+        let covered = (head.y + 1..HEIGHT).any(|y| world.block(IVec3::new(head.x, y, head.z)).is_opaque());
+        let light = if covered { open_air * 0.45 } else { open_air };
+        let light = if headlamp { light.max(Vec3::splat(0.75)) } else { light };
+        models::player(&mut entities, &figure, light.max(Vec3::splat(0.18)));
+    }
+
+    Scene { view, sky, outline, fx: effects, hand, entities }
+}

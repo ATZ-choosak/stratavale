@@ -1,0 +1,400 @@
+//! Keeps the chunks around the player loaded, doing the heavy work on threads.
+
+pub mod block;
+pub mod chunk;
+pub mod fluid;
+pub mod mesher;
+pub mod worldgen;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use glam::{IVec3, Vec3};
+
+use crate::world::block::Block;
+use crate::world::chunk::{Chunk, ChunkPos, HEIGHT, SIZE};
+use crate::world::mesher::{ChunkMesh, Neighborhood};
+use crate::world::worldgen::WorldGen;
+
+/// A mesh request; the version tells stale results apart after edits.
+type MeshJob = (ChunkPos, u64, Box<Neighborhood>);
+
+enum Job {
+    Generate(ChunkPos),
+    Mesh(MeshJob),
+}
+
+enum Done {
+    Generated(ChunkPos, Chunk),
+    Meshed(ChunkPos, u64, ChunkMesh),
+    /// Meshes for one edit, applied together so no seams flash.
+    Edited(Vec<(ChunkPos, u64, ChunkMesh)>),
+}
+
+pub enum MeshEvent {
+    Upload(ChunkPos, ChunkMesh),
+    Remove(ChunkPos),
+}
+
+pub struct World {
+    pub generator: Arc<WorldGen>,
+    pub radius: i32,
+    chunks: HashMap<ChunkPos, Arc<Chunk>>,
+    meshed: HashSet<ChunkPos>,
+    generating: HashSet<ChunkPos>,
+    meshing: HashSet<ChunkPos>,
+    /// Player changes, re-applied whenever a chunk is generated again.
+    edits: HashMap<ChunkPos, HashMap<(i32, i32, i32), Block>>,
+    versions: HashMap<ChunkPos, u64>,
+    /// Meshed chunks whose lighting is out of date.
+    stale: HashSet<ChunkPos>,
+    jobs: Sender<Job>,
+    /// A dedicated thread so edits never wait behind world loading.
+    urgent: Sender<Vec<MeshJob>>,
+    done: Receiver<Done>,
+    max_in_flight: usize,
+}
+
+pub fn chunk_of(pos: Vec3) -> ChunkPos {
+    ((pos.x.floor() as i32).div_euclid(SIZE), (pos.z.floor() as i32).div_euclid(SIZE))
+}
+
+fn dist2(a: ChunkPos, b: ChunkPos) -> i32 {
+    (a.0 - b.0).pow(2) + (a.1 - b.1).pow(2)
+}
+
+/// Offsets within a circle of `radius` chunks, nearest first.
+fn disc(radius: i32) -> Vec<ChunkPos> {
+    let mut out: Vec<ChunkPos> = (-radius..=radius)
+        .flat_map(|z| (-radius..=radius).map(move |x| (x, z)))
+        .filter(|&p| dist2(p, (0, 0)) <= radius * radius + radius)
+        .collect();
+    out.sort_by_key(|&p| dist2(p, (0, 0)));
+    out
+}
+
+impl World {
+    pub fn new(seed: u64, radius: i32) -> Self {
+        let generator = Arc::new(WorldGen::new(seed));
+        let (job_tx, job_rx) = channel::<Job>();
+        let (done_tx, done_rx) = channel::<Done>();
+        let job_rx = Arc::new(Mutex::new(job_rx));
+        let workers = thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(1).max(1);
+
+        for _ in 0..workers {
+            let (rx, tx, generator) = (job_rx.clone(), done_tx.clone(), generator.clone());
+            thread::spawn(move || {
+                loop {
+                    // The lock is released before the job runs.
+                    let job = rx.lock().expect("job queue").recv();
+                    let Ok(job) = job else { break };
+                    let done = match job {
+                        Job::Generate(pos) => Done::Generated(pos, generator.generate(pos)),
+                        Job::Mesh((pos, version, around)) => {
+                            Done::Meshed(pos, version, mesher::build(&around, pos.0 * SIZE, pos.1 * SIZE))
+                        }
+                    };
+                    if tx.send(done).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        let (urgent_tx, urgent_rx) = channel::<Vec<MeshJob>>();
+        thread::spawn(move || {
+            while let Ok(mut batch) = urgent_rx.recv() {
+                // Flowing water edits faster than meshes are built: skip to
+                // the newest request for each chunk.
+                while let Ok(newer) = urgent_rx.try_recv() {
+                    batch.retain(|(pos, ..)| newer.iter().all(|(p, ..)| p != pos));
+                    batch.extend(newer);
+                }
+                let meshes = batch
+                    .into_iter()
+                    .map(|(pos, version, around)| (pos, version, mesher::build(&around, pos.0 * SIZE, pos.1 * SIZE)))
+                    .collect();
+                if done_tx.send(Done::Edited(meshes)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        Self {
+            generator,
+            radius,
+            chunks: HashMap::new(),
+            meshed: HashSet::new(),
+            generating: HashSet::new(),
+            meshing: HashSet::new(),
+            edits: HashMap::new(),
+            versions: HashMap::new(),
+            stale: HashSet::new(),
+            jobs: job_tx,
+            urgent: urgent_tx,
+            done: done_rx,
+            max_in_flight: workers * 2,
+        }
+    }
+
+    /// Collects finished work, unloads far chunks and queues new jobs.
+    pub fn update(&mut self, player: Vec3) -> Vec<MeshEvent> {
+        let center = chunk_of(player);
+        let mut events = Vec::new();
+        let keep = (self.radius + 3).pow(2);
+
+        while let Ok(done) = self.done.try_recv() {
+            match done {
+                Done::Generated(pos, mut chunk) => {
+                    self.generating.remove(&pos);
+                    if dist2(pos, center) <= keep {
+                        for (&(x, y, z), &block) in self.edits.get(&pos).into_iter().flatten() {
+                            chunk.set(x, y, z, block);
+                        }
+                        for &(x, y, z) in self.edits.get(&pos).into_iter().flat_map(|e| e.keys()) {
+                            if y + 1 < HEIGHT
+                                && chunk.get(x, y + 1, z).is_plant()
+                                && !chunk.get(x, y, z).supports_plants()
+                            {
+                                chunk.set(x, y + 1, z, Block::Air);
+                            }
+                        }
+                        self.chunks.insert(pos, Arc::new(chunk));
+                    }
+                }
+                Done::Meshed(pos, version, mesh) => {
+                    self.meshing.remove(&pos);
+                    if version == self.version(pos) && dist2(pos, center) <= keep {
+                        self.meshed.insert(pos);
+                        events.push(MeshEvent::Upload(pos, mesh));
+                    } else if self.meshed.contains(&pos) {
+                        self.stale.insert(pos);
+                    }
+                }
+                Done::Edited(meshes) => {
+                    for (pos, version, mesh) in meshes {
+                        if version == self.version(pos) && dist2(pos, center) <= keep {
+                            self.meshed.insert(pos);
+                            events.push(MeshEvent::Upload(pos, mesh));
+                        }
+                    }
+                }
+            }
+        }
+
+        self.chunks.retain(|&pos, _| dist2(pos, center) <= keep);
+        let draw_limit = self.radius * self.radius + self.radius;
+        self.meshed.retain(|&pos| {
+            let visible = dist2(pos, center) <= draw_limit;
+            if !visible {
+                events.push(MeshEvent::Remove(pos));
+            }
+            visible
+        });
+
+        self.stale.retain(|pos| self.meshed.contains(pos));
+        let stale: Vec<ChunkPos> = self.stale.iter().copied().collect();
+        for pos in stale {
+            if self.meshing.len() >= self.max_in_flight {
+                break;
+            }
+            if !self.meshing.contains(&pos)
+                && let Some(around) = self.neighborhood(pos)
+            {
+                self.stale.remove(&pos);
+                self.meshing.insert(pos);
+                let _ = self.jobs.send(Job::Mesh((pos, self.version(pos), Box::new(around))));
+            }
+        }
+
+        // Short queues keep the order responsive when the player moves.
+        for offset in disc(self.radius) {
+            if self.meshing.len() >= self.max_in_flight {
+                break;
+            }
+            let pos = (center.0 + offset.0, center.1 + offset.1);
+            if self.meshed.contains(&pos) || self.meshing.contains(&pos) {
+                continue;
+            }
+            if let Some(around) = self.neighborhood(pos) {
+                self.meshing.insert(pos);
+                let _ = self.jobs.send(Job::Mesh((pos, self.version(pos), Box::new(around))));
+            }
+        }
+        // Meshing needs a ring of neighbours one chunk beyond the view radius.
+        for offset in disc(self.radius + 2) {
+            if self.generating.len() >= self.max_in_flight {
+                break;
+            }
+            let pos = (center.0 + offset.0, center.1 + offset.1);
+            if !self.chunks.contains_key(&pos) && !self.generating.contains(&pos) {
+                self.generating.insert(pos);
+                let _ = self.jobs.send(Job::Generate(pos));
+            }
+        }
+        events
+    }
+
+    fn version(&self, pos: ChunkPos) -> u64 {
+        self.versions.get(&pos).copied().unwrap_or(0)
+    }
+
+    /// Changes blocks and queues the affected meshes, returning how many
+    /// changed. The bedrock floor and unloaded areas cannot be changed.
+    pub fn set_blocks(&mut self, changes: &[(IVec3, Block)]) -> usize {
+        let mut count = 0;
+        // Chunks whose lighting changed, and those whose faces did.
+        let mut lit: HashSet<ChunkPos> = HashSet::new();
+        let mut faces: HashSet<ChunkPos> = HashSet::new();
+        for &(p, block) in changes {
+            if p.y < 1 || p.y >= HEIGHT {
+                continue;
+            }
+            let pos = (p.x.div_euclid(SIZE), p.z.div_euclid(SIZE));
+            let (x, z) = (p.x.rem_euclid(SIZE), p.z.rem_euclid(SIZE));
+            let Some(chunk) = self.chunks.get_mut(&pos) else { continue };
+            Arc::make_mut(chunk).set(x, p.y, z, block);
+            self.edits.entry(pos).or_default().insert((x, p.y, z), block);
+            count += 1;
+
+            let touches = |d: i32, local: i32| d == 0 || (d == -1 && local == 0) || (d == 1 && local == SIZE - 1);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let neighbor = (pos.0 + dx, pos.1 + dz);
+                    lit.insert(neighbor);
+                    if touches(dx, x) && touches(dz, z) {
+                        faces.insert(neighbor);
+                    }
+                }
+            }
+        }
+
+        for &pos in &lit {
+            *self.versions.entry(pos).or_default() += 1;
+        }
+        let mut batch = Vec::new();
+        for &pos in &lit {
+            if !self.meshed.contains(&pos) {
+                continue;
+            }
+            match self.neighborhood(pos) {
+                Some(n) if faces.contains(&pos) => {
+                    self.stale.remove(&pos);
+                    batch.push((pos, self.version(pos), Box::new(n)));
+                }
+                _ => {
+                    self.stale.insert(pos);
+                }
+            }
+        }
+        if !batch.is_empty() {
+            let _ = self.urgent.send(batch);
+        }
+        count
+    }
+
+    /// Every block that differs from the generated world.
+    pub fn edits(&self) -> impl Iterator<Item = (IVec3, Block)> + '_ {
+        self.edits.iter().flat_map(|(&(cx, cz), cells)| {
+            cells.iter().map(move |(&(x, y, z), &block)| (IVec3::new(cx * SIZE + x, y, cz * SIZE + z), block))
+        })
+    }
+
+    /// Applies saved changes. Call before any chunk has been generated.
+    pub fn load_edits(&mut self, edits: &[(IVec3, Block)]) {
+        for &(p, block) in edits {
+            if (1..HEIGHT).contains(&p.y) {
+                let pos = (p.x.div_euclid(SIZE), p.z.div_euclid(SIZE));
+                let local = (p.x.rem_euclid(SIZE), p.y, p.z.rem_euclid(SIZE));
+                self.edits.entry(pos).or_default().insert(local, block);
+            }
+        }
+    }
+
+    fn neighborhood(&self, pos: ChunkPos) -> Option<Neighborhood> {
+        let mut found: Vec<Arc<Chunk>> = Vec::with_capacity(9);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                found.push(self.chunks.get(&(pos.0 + dx, pos.1 + dz))?.clone());
+            }
+        }
+        let mut it = found.into_iter();
+        Some(std::array::from_fn(|_| std::array::from_fn(|_| it.next().expect("nine chunks"))))
+    }
+
+    /// True once every chunk in view has a mesh.
+    pub fn fully_loaded(&self, player: Vec3) -> bool {
+        let center = chunk_of(player);
+        disc(self.radius).iter().all(|o| self.meshed.contains(&(center.0 + o.0, center.1 + o.1)))
+    }
+
+    pub fn is_loaded(&self, pos: Vec3) -> bool {
+        self.chunks.contains_key(&chunk_of(pos))
+    }
+
+    /// Block at a world position; unloaded areas act as solid rock.
+    pub fn block(&self, p: IVec3) -> Block {
+        if p.y >= HEIGHT {
+            return Block::Air;
+        }
+        if p.y < 0 {
+            return Block::Bedrock;
+        }
+        match self.chunks.get(&(p.x.div_euclid(SIZE), p.z.div_euclid(SIZE))) {
+            Some(chunk) => chunk.get(p.x.rem_euclid(SIZE), p.y, p.z.rem_euclid(SIZE)),
+            None => Block::Bedrock,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn settle(world: &mut World, at: Vec3) {
+        let start = Instant::now();
+        while !world.fully_loaded(at) || !world.is_loaded(at) {
+            world.update(at);
+            assert!(start.elapsed() < Duration::from_secs(60), "world did not load");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn edits_survive_unloading_and_remesh_the_chunk() {
+        let mut world = World::new(5, 3);
+        let home = Vec3::new(8.0, 100.0, 8.0);
+        settle(&mut world, home);
+        let cell = IVec3::new(8, 110, 8);
+        assert_eq!(world.set_blocks(&[(cell, Block::Stone)]), 1);
+
+        // The edited chunk is meshed again with the new block in it.
+        let start = Instant::now();
+        'wait: loop {
+            for event in world.update(home) {
+                if let MeshEvent::Upload((0, 0), mesh) = event
+                    && mesh.solid.vertices.iter().any(|v| v.position[1] == 111.0)
+                {
+                    break 'wait;
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "no new mesh");
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        settle(&mut world, Vec3::new(2000.0, 100.0, 2000.0));
+        assert!(!world.is_loaded(home));
+        settle(&mut world, home);
+        assert_eq!(world.block(cell), Block::Stone);
+    }
+
+    #[test]
+    fn the_floor_cannot_be_removed() {
+        let mut world = World::new(5, 3);
+        settle(&mut world, Vec3::ZERO);
+        assert_eq!(world.set_blocks(&[(IVec3::ZERO, Block::Air)]), 0);
+    }
+}

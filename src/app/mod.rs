@@ -1,0 +1,385 @@
+//! Window, input handling, menus, saving and the game loop.
+
+pub mod cli;
+mod frame;
+mod input;
+pub mod screenshot;
+mod sound;
+mod worlds;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use glam::Vec3;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
+
+use crate::app::cli::Options;
+use crate::audio::Audio;
+use crate::game::player::{Input, Player};
+use crate::game::sky::{Environment, Weather};
+use crate::game::{Buttons, HOTBAR, Mode, SLOTS, Session, Stack};
+use crate::graphics::fx::Debris;
+use crate::graphics::renderer::{self, Renderer};
+use crate::graphics::scene;
+use crate::storage::save::{self, Store, WorldMeta};
+use crate::storage::settings::{Setting, Settings};
+use crate::ui::{self, Action, CreateForm, Field, Screen, UiState, WORLDS_PER_PAGE};
+use crate::world::chunk::HEIGHT;
+use crate::world::worldgen::Biome;
+use crate::world::{MeshEvent, World};
+
+/// Radians of turn per mouse count at the middle speed setting.
+const MOUSE_SENSITIVITY: f32 = 0.0022;
+/// Two presses of Space within this many seconds toggle creative flight.
+const DOUBLE_TAP: f32 = 0.3;
+const AUTOSAVE_SECONDS: f32 = 60.0;
+const HOTBAR_KEYS: [KeyCode; HOTBAR] = [
+    KeyCode::Digit1,
+    KeyCode::Digit2,
+    KeyCode::Digit3,
+    KeyCode::Digit4,
+    KeyCode::Digit5,
+    KeyCode::Digit6,
+    KeyCode::Digit7,
+    KeyCode::Digit8,
+    KeyCode::Digit9,
+];
+
+struct Graphics {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    renderer: Renderer,
+}
+
+impl Graphics {
+    fn configure(&self) {
+        self.surface.configure(&self.renderer.device, &self.config);
+    }
+}
+
+struct App {
+    graphics: Option<Graphics>,
+    audio: Audio,
+    /// Counts sounds, to vary their pitch.
+    variation: u64,
+    /// The lightning already given its thunder.
+    last_bolt: u64,
+    store: Store,
+    settings: Settings,
+    world: World,
+    seed: u64,
+    spawn: Vec3,
+    session: Session,
+    environment: Environment,
+    debris: Debris,
+    /// Folder of the world being played.
+    current: Option<PathBuf>,
+    world_name: String,
+    screen: Screen,
+    settings_return: Screen,
+    worlds: Vec<(PathBuf, WorldMeta)>,
+    page: usize,
+    armed: Option<usize>,
+    form: CreateForm,
+    message: String,
+    /// False until the player has been lifted clear of the terrain.
+    placed: bool,
+    input: Input,
+    buttons: Buttons,
+    mouse: (f32, f32),
+    wheel: f32,
+    frame: Option<ui::Frame>,
+    held_slot: Option<usize>,
+    captured: bool,
+    headlamp: bool,
+    perspective: scene::Perspective,
+    last_space: Option<Instant>,
+    started: Instant,
+    last_frame: Instant,
+    since_save: f32,
+    frames: u32,
+    last_title: Instant,
+    error: Option<String>,
+}
+
+fn spawn_point(world: &World) -> Vec3 {
+    let (x, y, z) = world.generator.find_spawn();
+    Vec3::new(x as f32 + 0.5, y as f32 + 1.0, z as f32 + 0.5)
+}
+
+fn mode_of(meta: &WorldMeta) -> (String, Mode) {
+    (meta.name.clone(), meta.mode)
+}
+
+impl App {
+    /// The app on its title screen, before any window exists.
+    fn new(store: Store, fallback_seed: u64) -> Self {
+        let settings = store.settings();
+        let worlds = store.list();
+        // The title screen shows the world played last.
+        let seed = worlds.first().map_or(fallback_seed, |w| w.1.seed);
+        let world = World::new(seed, settings.distance);
+        let spawn = spawn_point(&world);
+        let now = Instant::now();
+        Self {
+            graphics: None,
+            audio: Audio::default(),
+            variation: 0,
+            last_bolt: 0,
+            store,
+            settings,
+            world,
+            seed,
+            spawn,
+            session: Session::new(Mode::Creative, spawn),
+            environment: Environment::new(0.1, Weather::Clear),
+            debris: Debris::default(),
+            current: None,
+            world_name: String::new(),
+            screen: Screen::Title,
+            settings_return: Screen::Title,
+            worlds,
+            page: 0,
+            armed: None,
+            form: CreateForm::default(),
+            message: String::new(),
+            placed: false,
+            input: Input::default(),
+            buttons: Buttons::default(),
+            mouse: (-1.0, -1.0),
+            wheel: 0.0,
+            frame: None,
+            held_slot: None,
+            captured: false,
+            headlamp: false,
+            perspective: scene::Perspective::First,
+            last_space: None,
+            started: now,
+            last_frame: now,
+            since_save: 0.0,
+            frames: 0,
+            last_title: now,
+            error: None,
+        }
+    }
+}
+
+pub fn run(options: Options) -> Result<(), String> {
+    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut app = App::new(Store::default_location(), options.seed);
+    event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
+    app.error.map_or(Ok(()), Err)
+}
+
+fn present_mode(vsync: bool) -> wgpu::PresentMode {
+    if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync }
+}
+
+fn create_graphics(event_loop: &ActiveEventLoop, vsync: bool) -> Result<Graphics, String> {
+    let attributes =
+        Window::default_attributes().with_title("Stratavale").with_inner_size(LogicalSize::new(1280.0, 720.0));
+    let window = Arc::new(event_loop.create_window(attributes).map_err(|e| e.to_string())?);
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+    let (adapter, device, queue) = pollster::block_on(Renderer::request_device(&instance, Some(&surface)))?;
+
+    let size = window.inner_size();
+    let (width, height) = (size.width.max(1), size.height.max(1));
+    let mut config =
+        surface.get_default_config(&adapter, width, height).ok_or("the graphics adapter cannot draw to this window")?;
+    // The shader outputs linear colour, so ask for an sRGB surface.
+    let formats = surface.get_capabilities(&adapter).formats;
+    if let Some(format) = formats.into_iter().find(|f| f.remove_srgb_suffix() != *f) {
+        config.format = format;
+    }
+    config.present_mode = present_mode(vsync);
+    // Fewer queued frames means the camera answers the mouse sooner.
+    config.desired_maximum_frame_latency = 1;
+    surface.configure(&device, &config);
+
+    let renderer = Renderer::new(device, queue, config.format, width, height);
+    Ok(Graphics { window, surface, config, renderer })
+}
+
+impl App {
+    fn set_captured(&mut self, captured: bool) {
+        let Some(graphics) = &self.graphics else { return };
+        let window = &graphics.window;
+        if captured {
+            // Windows only supports Confined; other systems prefer Locked.
+            let grabbed = window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+            self.captured = grabbed.is_ok();
+        } else {
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+            self.captured = false;
+        }
+        window.set_cursor_visible(!self.captured);
+    }
+
+    fn set_screen(&mut self, screen: Screen) {
+        self.screen = screen;
+        // Keys and buttons held on the old screen must not carry over.
+        self.input = Input::default();
+        self.buttons = Buttons::default();
+        self.held_slot = None;
+        self.armed = None;
+        self.frame = None;
+        self.session.mining = None;
+        self.set_captured(screen == Screen::Playing);
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.graphics.is_some() {
+            return;
+        }
+        match create_graphics(event_loop, self.settings.vsync) {
+            Ok(graphics) => {
+                graphics.window.request_redraw();
+                self.graphics = Some(graphics);
+                self.audio = Audio::open(&self.store.sound_list());
+            }
+            Err(e) => {
+                self.error = Some(e);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(g) = &mut self.graphics
+                    && size.width > 0
+                    && size.height > 0
+                {
+                    g.config.width = size.width;
+                    g.config.height = size.height;
+                    g.configure();
+                    g.renderer.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::Focused(false) => {
+                if self.screen == Screen::Playing {
+                    self.set_screen(Screen::Paused);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse = (position.x as f32, position.y as f32);
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                self.mouse_button(button, state == ElementState::Pressed, event_loop);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if self.screen == Screen::Playing {
+                    // Touchpads report pixels; gather them into whole notches.
+                    self.wheel += match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                    };
+                    let notches = self.wheel.trunc();
+                    self.wheel -= notches;
+                    self.session.inventory.scroll(-notches as i32);
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if self.screen == Screen::Create {
+                    self.type_key(&event, event_loop);
+                } else if let PhysicalKey::Code(code) = event.physical_key {
+                    self.key(code, event.state.is_pressed(), event.repeat);
+                }
+            }
+            WindowEvent::RedrawRequested => self.redraw(),
+            _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
+            && self.captured
+        {
+            // Applied at once, with no filtering or smoothing.
+            let speed = MOUSE_SENSITIVITY * self.settings.sensitivity as f32 / 10.0;
+            self.session.player.turn(dx as f32 * speed, dy as f32 * speed);
+        }
+    }
+
+    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        if let Some(g) = &self.graphics {
+            g.window.request_redraw();
+        }
+    }
+
+    /// Covers both the Quit button and closing the window.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.save();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::block::Block;
+    use std::time::Duration;
+
+    fn play_until_loaded(app: &mut App) {
+        let start = Instant::now();
+        while !app.placed {
+            app.world.update(app.session.player.position);
+            app.simulate(0.01);
+            assert!(start.elapsed() < Duration::from_secs(60), "world did not load");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_world_can_be_created_left_and_continued() {
+        let root = std::env::temp_dir().join(format!("stratavale-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let mut app = App::new(Store::new(root.clone()), 1);
+        app.form.type_text("Home base");
+        app.form.focus = Field::Seed;
+        app.form.type_text("12345");
+        app.form.mode = Mode::Creative;
+        app.create_world();
+        assert_eq!((app.screen, app.seed, app.message.as_str()), (Screen::Playing, 12345, ""));
+        play_until_loaded(&mut app);
+
+        let at = app.session.player.position.floor().as_ivec3() + glam::IVec3::new(2, 8, 0);
+        assert_eq!(app.world.set_blocks(&[(at, Block::Lumen)]), 1);
+        app.session.inventory.selected = 4;
+        app.session.player.yaw = 1.25;
+        let position = app.session.player.position;
+        app.leave_world();
+        assert_eq!((app.screen, app.worlds.len()), (Screen::Title, 1));
+
+        // A fresh start, as after closing the game.
+        let mut again = App::new(Store::new(root.clone()), 1);
+        assert_eq!(again.seed, 12345);
+        let dir = again.worlds[0].0.clone();
+        again.load(dir);
+        assert_eq!(again.world_name, "Home base");
+        assert_eq!(again.session.mode, Mode::Creative);
+        assert_eq!(again.session.inventory.selected, 4);
+        assert_eq!(again.session.player.yaw, 1.25);
+        assert!(again.session.player.position.distance(position) < 0.5);
+        play_until_loaded(&mut again);
+        assert_eq!(again.world.block(at), Block::Lumen);
+
+        std::fs::remove_dir_all(root).expect("remove test saves");
+    }
+}

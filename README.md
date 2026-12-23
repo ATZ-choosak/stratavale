@@ -1,0 +1,106 @@
+# Stratavale
+
+A voxel sandbox game written in Rust (wgpu + winit).
+
+## Run
+
+```powershell
+cargo run --release
+```
+
+The built program is `target\release\stratavale.exe`.
+
+On the title screen choose **Worlds**, then **Create new world**: give it a
+name, a seed (a number or any word; empty means random) and a game mode.
+
+## Saving
+
+Worlds save every minute, on "Save and quit to title", and when you close the
+window. They are stored in the `saves` folder next to `Cargo.toml`.
+
+## Settings
+
+Open **Settings** from the title screen or the pause menu: view distance, mouse
+speed, field of view, VSync, shadows, head bob, clouds, day and night, and
+sound volume (0 turns sound off).
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| Mouse | Look |
+| W A S D | Move |
+| Space | Jump / swim up / fly up |
+| Left Shift | Fly down |
+| Left Ctrl | Sprint |
+| F, or Space twice | Toggle flying (creative only) |
+| Left mouse | Break block (hold in survival), hit an animal |
+| Right mouse | Place block, fill or empty a bucket |
+| Middle mouse | Pick the block you look at (creative) |
+| 1-9, mouse wheel | Choose a hotbar slot |
+| I | Inventory (creative) or backpack (survival) |
+| L | Headlamp |
+| Esc | Pause menu / close a screen |
+| F3 | Change view: first person, from behind, from the front |
+| F11 | Fullscreen |
+
+## Modes
+
+- **Creative:** every block, never runs out, breaks instantly, flying, no damage.
+- **Survival:** start with an empty bucket. Broken blocks drop on the ground;
+  walk close to pick them up. Placing uses them up.
+  Falling, drowning and lava hurt; health comes back after a few seconds.
+
+You can switch mode from the pause menu.
+
+## World
+
+- A full day and night takes 10 minutes, with sun, moon, stars and shadows.
+- Weather changes by itself: clear, rain, thunderstorm (with lightning) and
+  snow. Snowfall settles on the ground and melts afterwards. No rain or snow
+  falls in the desert.
+- Buckets carry water and lava: right click a source block to fill an empty
+  bucket, and right click again to pour it out.
+- Water and lava flow. Water turns a lava source into slate and flowing lava
+  into stone. Two water sources side by side refill the gap between them.
+- In creative, the pause menu can change the weather and skip the time.
+
+## Plants and animals
+
+- Grass tufts and flowers grow on grassland. Leaves are see-through, and
+  leaves and plants move in the wind, more strongly in rain and storms.
+- Pigs and cows live on grass, fish in water, and bears on snow. A bear is
+  calm until you hit it, then it bites back (survival only).
+- In survival, hearts show health and O2 bubbles appear under water.
+
+## Sound
+
+All sounds are made by code when the game starts, so there are no sound files:
+footsteps, mining, breaking and placing, water, buckets, picking up items,
+animals, rain, wind, thunder and menu clicks. Thunder arrives after the flash.
+
+To listen to each sound outside the game, write them as WAV files:
+
+```powershell
+cargo run --release -- --sounds sounds-preview
+```
+
+## Not yet included
+
+Crafting, tools, music and animal drops. Animals and dropped items are not
+saved.
+
+## Code
+
+| Folder | Contents |
+| --- | --- |
+| `src/app/` | Window and game loop (`mod.rs`, `frame.rs`), controls (`input.rs`), opening and saving worlds (`worlds.rs`), command line (`cli.rs`), test pictures (`screenshot.rs`) |
+| `src/audio/` | Sound generator (`synth.rs`) and mixer |
+| `src/world/` | Blocks, chunks, terrain generation, chunk meshes, flowing water and lava |
+| `src/game/` | The player session, inventory, health, movement, animals, dropped items, time and weather |
+| `src/graphics/` | Renderer and shader, scene building, effects, animal and player models, block textures |
+| `src/ui/` | Menus (`screens.rs`), HUD and slots (`hud.rs`), drawing basics (`canvas.rs`), pixel font |
+| `src/storage/` | Saved worlds and settings |
+| `src/noise.rs` | Random noise used everywhere |
+
+Tests: `cargo test --release`

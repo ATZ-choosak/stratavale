@@ -1,0 +1,325 @@
+//! Saved worlds on disk. Each world is a folder with `world.txt` (seed, mode,
+//! player) and `edits.bin` (every block that differs from the generated world).
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use glam::{IVec3, Vec3};
+
+use crate::game::sky::Weather;
+use crate::game::{Mode, SLOTS, Stack};
+use crate::noise;
+use crate::storage::settings::Settings;
+use crate::world::block::Block;
+
+const MAGIC: &[u8; 4] = b"SVE1";
+const RECORD: usize = 13;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorldMeta {
+    pub name: String,
+    pub seed: u64,
+    pub mode: Mode,
+    /// Seconds since 1970, for listing the newest first.
+    pub played: u64,
+    /// Time of day, 0..1.
+    pub time: f32,
+    pub weather: Weather,
+    /// None until the world has been entered once.
+    pub position: Option<Vec3>,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub flying: bool,
+    pub health: f32,
+    pub air: f32,
+    pub selected: usize,
+    pub slots: Vec<(usize, Stack)>,
+}
+
+impl WorldMeta {
+    pub fn new(name: &str, seed: u64, mode: Mode) -> Self {
+        Self {
+            name: name.to_string(),
+            seed,
+            mode,
+            played: now(),
+            time: 0.08,
+            weather: Weather::Clear,
+            position: None,
+            yaw: 0.0,
+            pitch: -0.25,
+            flying: false,
+            health: 20.0,
+            air: 10.0,
+            selected: 0,
+            slots: Vec::new(),
+        }
+    }
+
+    fn to_text(&self) -> String {
+        let mut text = format!(
+            "name={}\nseed={}\nmode={}\nplayed={}\ntime={}\nweather={}\nyaw={}\npitch={}\nflying={}\nhealth={}\nair={}\nselected={}\n",
+            self.name,
+            self.seed,
+            self.mode.name(),
+            self.played,
+            self.time,
+            self.weather.name(),
+            self.yaw,
+            self.pitch,
+            self.flying,
+            self.health,
+            self.air,
+            self.selected,
+        );
+        if let Some(p) = self.position {
+            text += &format!("position={},{},{}\n", p.x, p.y, p.z);
+        }
+        for (slot, stack) in &self.slots {
+            text += &format!("slot={slot},{},{}\n", stack.block as u8, stack.count);
+        }
+        text
+    }
+
+    /// None if the essential fields are missing.
+    fn from_text(text: &str) -> Option<Self> {
+        let mut meta = Self::new("", 0, Mode::Survival);
+        let (mut has_name, mut has_seed) = (false, false);
+        for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+            match key {
+                "name" => {
+                    meta.name = value.to_string();
+                    has_name = true;
+                }
+                "seed" => {
+                    meta.seed = value.parse().ok()?;
+                    has_seed = true;
+                }
+                "mode" => meta.mode = if value == "Creative" { Mode::Creative } else { Mode::Survival },
+                "played" => meta.played = value.parse().unwrap_or(0),
+                "time" => meta.time = value.parse().unwrap_or(meta.time),
+                "weather" => meta.weather = Weather::from_name(value).unwrap_or_default(),
+                // Saves from before there were storms and snow.
+                "raining" if value == "true" => meta.weather = Weather::Rain,
+                "yaw" => meta.yaw = value.parse().unwrap_or(0.0),
+                "pitch" => meta.pitch = value.parse().unwrap_or(0.0),
+                "flying" => meta.flying = value == "true",
+                "health" => meta.health = value.parse().unwrap_or(20.0),
+                "air" => meta.air = value.parse().unwrap_or(10.0),
+                "selected" => meta.selected = value.parse().unwrap_or(0).min(8),
+                "position" => {
+                    let parts: Vec<f32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [x, y, z] = parts[..] {
+                        meta.position = Some(Vec3::new(x, y, z));
+                    }
+                }
+                "slot" => {
+                    let parts: Vec<u32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [slot, id, count] = parts[..]
+                        && (slot as usize) < SLOTS
+                        && let Some(block) = u8::try_from(id).ok().and_then(Block::from_u8)
+                        && count > 0
+                    {
+                        meta.slots.push((slot as usize, Stack { block, count }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        (has_name && has_seed).then_some(meta)
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Turns what was typed into a seed: a number is used as is, other text is
+/// hashed, and nothing at all picks a random one.
+pub fn seed_from_text(text: &str) -> u64 {
+    let text = text.trim();
+    if text.is_empty() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        return noise::hash(nanos, 1, 2, 3) % 1_000_000_000;
+    }
+    text.parse().unwrap_or_else(|_| text.bytes().fold(0, |h, b| noise::hash(h, b as i32, 0, 0)))
+}
+
+fn encode_edits(edits: &[(IVec3, Block)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + edits.len() * RECORD);
+    out.extend_from_slice(MAGIC);
+    for (p, block) in edits {
+        for v in [p.x, p.y, p.z] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.push(*block as u8);
+    }
+    out
+}
+
+fn decode_edits(data: &[u8]) -> io::Result<Vec<(IVec3, Block)>> {
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "the block file is damaged");
+    let body = data.strip_prefix(MAGIC).ok_or_else(bad)?;
+    if body.len() % RECORD != 0 {
+        return Err(bad());
+    }
+    body.as_chunks::<RECORD>()
+        .0
+        .iter()
+        .map(|r| {
+            let int = |i: usize| i32::from_le_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]]);
+            Ok((IVec3::new(int(0), int(4), int(8)), Block::from_u8(r[12]).ok_or_else(bad)?))
+        })
+        .collect()
+}
+
+/// Writes through a temporary file so a crash cannot leave half a save.
+fn write_safely(path: &Path, data: &[u8]) -> io::Result<()> {
+    let temp = path.with_extension("tmp");
+    fs::write(&temp, data)?;
+    fs::rename(&temp, path)
+}
+
+pub struct Store {
+    root: PathBuf,
+}
+
+impl Store {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    /// The `saves` folder of the project when run from its build output,
+    /// otherwise next to the program.
+    pub fn default_location() -> Self {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let project = exe.ancestors().skip(1).find(|p| p.join("Cargo.toml").is_file());
+        let base = project.or_else(|| exe.parent()).map(Path::to_path_buf).unwrap_or_default();
+        Self::new(base.join("saves"))
+    }
+
+    /// Where the player's own sound list goes, beside the saves folder.
+    pub fn sound_list(&self) -> PathBuf {
+        self.root.with_file_name("sound-pack.txt")
+    }
+
+    pub fn settings(&self) -> Settings {
+        fs::read_to_string(self.root.join("settings.txt"))
+            .map_or_else(|_| Settings::default(), |t| Settings::from_text(&t))
+    }
+
+    pub fn write_settings(&self, settings: &Settings) -> io::Result<()> {
+        fs::create_dir_all(&self.root)?;
+        write_safely(&self.root.join("settings.txt"), settings.to_text().as_bytes())
+    }
+
+    /// Saved worlds as (folder, details), most recently played first.
+    pub fn list(&self) -> Vec<(PathBuf, WorldMeta)> {
+        let mut worlds: Vec<(PathBuf, WorldMeta)> = fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let text = fs::read_to_string(entry.path().join("world.txt")).ok()?;
+                Some((entry.path(), WorldMeta::from_text(&text)?))
+            })
+            .collect();
+        worlds.sort_by(|a, b| b.1.played.cmp(&a.1.played).then_with(|| a.0.cmp(&b.0)));
+        worlds
+    }
+
+    pub fn create(&self, meta: &WorldMeta) -> io::Result<PathBuf> {
+        // Folder names keep only safe characters.
+        let stem: String =
+            meta.name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+        let stem = if stem.is_empty() { "world".to_string() } else { stem };
+        fs::create_dir_all(&self.root)?;
+        for n in 1..10_000 {
+            // The "w_" prefix also avoids names Windows reserves, like "con".
+            let dir = self.root.join(format!("w_{stem}_{n}"));
+            match fs::create_dir(&dir) {
+                Ok(()) => {
+                    self.write(&dir, meta, &[])?;
+                    return Ok(dir);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::other("too many worlds with this name"))
+    }
+
+    pub fn write(&self, dir: &Path, meta: &WorldMeta, edits: &[(IVec3, Block)]) -> io::Result<()> {
+        let mut meta = meta.clone();
+        meta.played = now();
+        write_safely(&dir.join("edits.bin"), &encode_edits(edits))?;
+        write_safely(&dir.join("world.txt"), meta.to_text().as_bytes())
+    }
+
+    pub fn load(&self, dir: &Path) -> io::Result<(WorldMeta, Vec<(IVec3, Block)>)> {
+        let text = fs::read_to_string(dir.join("world.txt"))?;
+        let meta = WorldMeta::from_text(&text)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the world file is damaged"))?;
+        let edits = decode_edits(&fs::read(dir.join("edits.bin"))?)?;
+        Ok((meta, edits))
+    }
+
+    /// Removes only the files a save consists of, then the empty folder.
+    pub fn delete(&self, dir: &Path) -> io::Result<()> {
+        if dir.parent() != Some(&self.root) || !dir.join("world.txt").is_file() {
+            return Err(io::Error::other("not a saved world"));
+        }
+        for file in ["world.txt", "edits.bin", "world.tmp", "edits.tmp"] {
+            match fs::remove_file(dir.join(file)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        fs::remove_dir(dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_store(tag: &str) -> Store {
+        Store::new(std::env::temp_dir().join(format!("stratavale-{tag}-{}-{}", std::process::id(), now())))
+    }
+
+    #[test]
+    fn a_world_survives_save_and_load() {
+        let store = temp_store("save");
+        let mut meta = WorldMeta::new("My World!", 42, Mode::Creative);
+        let dir = store.create(&meta).unwrap();
+        let second = store.create(&meta).unwrap();
+        assert_ne!(dir, second);
+
+        meta.position = Some(Vec3::new(1.5, 70.0, -3.5));
+        meta.slots = vec![(3, Stack { block: Block::Lava, count: 7 })];
+        meta.weather = Weather::Storm;
+        let edits = vec![(IVec3::new(-20, 5, 300), Block::Water3), (IVec3::ZERO, Block::Air)];
+        store.write(&dir, &meta, &edits).unwrap();
+
+        let (loaded, loaded_edits) = store.load(&dir).unwrap();
+        assert_eq!(WorldMeta { played: 0, ..loaded }, WorldMeta { played: 0, ..meta });
+        assert_eq!(loaded_edits, edits);
+        assert_eq!(store.list().len(), 2);
+
+        store.delete(&dir).unwrap();
+        store.delete(&second).unwrap();
+        assert!(store.list().is_empty());
+        assert!(store.delete(&store.root).is_err());
+        fs::remove_dir(&store.root).unwrap();
+    }
+
+    #[test]
+    fn seeds_from_text() {
+        assert_eq!(seed_from_text(" 1234 "), 1234);
+        assert_eq!(seed_from_text("hello"), seed_from_text("hello"));
+        assert_ne!(seed_from_text("hello"), seed_from_text("world"));
+        assert!(decode_edits(b"junk").is_err());
+    }
+}

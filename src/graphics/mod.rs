@@ -1,0 +1,7 @@
+//! Everything that turns the world into pictures.
+
+pub mod fx;
+pub mod models;
+pub mod renderer;
+pub mod scene;
+pub mod texture;

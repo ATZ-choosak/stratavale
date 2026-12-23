@@ -1,0 +1,44 @@
+//! Stratavale: a small voxel exploration game.
+
+mod app;
+mod audio;
+mod game;
+mod graphics;
+mod noise;
+mod storage;
+mod ui;
+mod world;
+
+use std::process::ExitCode;
+
+use app::{cli, screenshot};
+
+fn main() -> ExitCode {
+    let options = match cli::parse(std::env::args().skip(1)) {
+        Ok(options) => options,
+        Err(e) => {
+            eprintln!("{e}\n{}", cli::USAGE);
+            return ExitCode::from(2);
+        }
+    };
+    if let Some(folder) = &options.sounds {
+        return match audio::synth::export(folder, 44_100) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let result = match options.screenshot.clone() {
+        Some(path) => screenshot::capture(&options, &path),
+        None => app::run(options),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

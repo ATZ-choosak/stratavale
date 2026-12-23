@@ -1,0 +1,294 @@
+//! On-screen interface: drawing primitives, the HUD and the menu screens.
+
+mod canvas;
+pub mod font;
+mod hud;
+mod screens;
+
+use bytemuck::{Pod, Zeroable};
+
+use crate::game::sky::Weather;
+use crate::game::{HOTBAR, Inventory, MAX_AIR, Mode, Session};
+use crate::graphics::texture;
+use crate::noise;
+use crate::storage::settings::{Setting, Settings};
+use crate::world::block::Block;
+use canvas::Canvas;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Debug)]
+pub struct UiVertex {
+    /// Clip-space position.
+    pub position: [f32; 2],
+    pub color: [u8; 4],
+}
+
+pub type Color = [u8; 4];
+
+const WHITE: Color = [240, 244, 248, 255];
+const DIM: Color = [178, 190, 204, 255];
+const SHADOW: Color = [0, 0, 0, 160];
+const PANEL: Color = [18, 30, 40, 225];
+const SLOT: Color = [66, 86, 102, 235];
+const BUTTON: Color = [36, 92, 96, 240];
+const BUTTON_HOVER: Color = [56, 140, 140, 250];
+const DANGER: Color = [150, 56, 52, 245];
+const ACCENT: Color = [240, 172, 72, 255];
+
+pub const WORLDS_PER_PAGE: usize = 5;
+pub const NAME_LIMIT: usize = 22;
+pub const SEED_LIMIT: usize = 20;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Screen {
+    Title,
+    Worlds,
+    Create,
+    Settings,
+    Playing,
+    Paused,
+    Inventory,
+    Dead,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Field {
+    Name,
+    Seed,
+}
+
+/// What has been entered on the "new world" screen.
+#[derive(Clone, Debug)]
+pub struct CreateForm {
+    pub name: String,
+    pub seed: String,
+    pub mode: Mode,
+    pub focus: Field,
+}
+
+impl Default for CreateForm {
+    fn default() -> Self {
+        Self { name: String::new(), seed: String::new(), mode: Mode::Survival, focus: Field::Name }
+    }
+}
+
+impl CreateForm {
+    /// Adds typed characters to the focused box, skipping ones the font lacks.
+    pub fn type_text(&mut self, text: &str) {
+        let (target, limit) = match self.focus {
+            Field::Name => (&mut self.name, NAME_LIMIT),
+            Field::Seed => (&mut self.seed, SEED_LIMIT),
+        };
+        for c in text.chars() {
+            if target.len() < limit && (c == ' ' || (c.is_ascii() && font::glyph(c) != [0; 7])) {
+                target.push(c);
+            }
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        match self.focus {
+            Field::Name => self.name.pop(),
+            Field::Seed => self.seed.pop(),
+        };
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    Continue,
+    Worlds,
+    NewForm,
+    OpenSettings,
+    Back,
+    Quit,
+    Load(usize),
+    Delete(usize),
+    Page(i32),
+    Focus(Field),
+    FormMode,
+    Create,
+    Resume,
+    ToggleMode,
+    ToggleWeather,
+    SkipTime,
+    SaveAndQuit,
+    Respawn,
+    Adjust(Setting, i32),
+    /// An inventory slot.
+    Slot(usize),
+    /// A block in the creative catalogue.
+    Take(Block),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn contains(&self, (x, y): (f32, f32)) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
+/// Everything the interface shows.
+pub struct UiState<'a> {
+    pub screen: Screen,
+    pub session: &'a Session,
+    pub settings: &'a Settings,
+    /// Saved worlds as (name, mode), newest first.
+    pub worlds: &'a [(String, Mode)],
+    pub page: usize,
+    /// World whose delete button was pressed once.
+    pub armed: Option<usize>,
+    pub form: &'a CreateForm,
+    pub mouse: (f32, f32),
+    /// Survival slot picked up and waiting to be swapped.
+    pub held_slot: Option<usize>,
+    pub weather: Weather,
+    pub time_name: &'a str,
+    /// 1 just after being hurt, fading to 0.
+    pub hurt: f32,
+    pub crosshair: bool,
+    /// Something that went wrong, shown on menus.
+    pub message: &'a str,
+}
+
+pub struct Frame {
+    pub vertices: Vec<UiVertex>,
+    pub buttons: Vec<(Rect, Action)>,
+}
+
+impl Frame {
+    pub fn action_at(&self, point: (f32, f32)) -> Option<Action> {
+        self.buttons.iter().find(|(r, _)| r.contains(point)).map(|&(_, a)| a)
+    }
+}
+
+pub fn draw(state: &UiState, width: u32, height: u32) -> Frame {
+    let (width, height) = (width as f32, height as f32);
+    let unit = (height / 360.0).min(width / 520.0).floor().clamp(1.0, 5.0);
+    let mut c =
+        Canvas { frame: Frame { vertices: Vec::new(), buttons: Vec::new() }, width, height, unit, mouse: state.mouse };
+    let full = Rect { x: 0.0, y: 0.0, w: width, h: height };
+    let shade = match state.screen {
+        Screen::Playing => None,
+        Screen::Title => Some([6, 16, 24, 80]),
+        Screen::Dead => Some([80, 8, 16, 170]),
+        _ => Some([0, 0, 0, 150]),
+    };
+    if let Some(shade) = shade {
+        c.rect(full, shade);
+    }
+
+    match state.screen {
+        Screen::Playing => {
+            c.blood(state.hurt);
+            if state.crosshair {
+                c.crosshair();
+            }
+            c.hud(state);
+            // The hotbar is not clickable while playing.
+            c.frame.buttons.clear();
+            if let Some((_, progress)) = state.session.mining {
+                let r =
+                    Rect { x: width / 2.0 - 20.0 * unit, y: height / 2.0 + 9.0 * unit, w: 40.0 * unit, h: 4.0 * unit };
+                c.bar(r, progress, ACCENT);
+            }
+        }
+        Screen::Inventory => c.inventory_screen(state),
+        Screen::Title => c.title_screen(state),
+        Screen::Worlds => c.worlds_screen(state),
+        Screen::Create => c.create_screen(state),
+        Screen::Settings => c.settings_screen(state),
+        Screen::Paused => c.pause_screen(state),
+        Screen::Dead => {
+            c.heading("You died");
+            c.menu_button(2, "Respawn", Action::Respawn);
+            c.menu_button(3, "Save and quit to title", Action::SaveAndQuit);
+        }
+    }
+    if !state.message.is_empty() && state.screen != Screen::Playing {
+        c.centered(height - 28.0 * unit, unit, state.message, ACCENT);
+    }
+    c.frame
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec3;
+
+    fn frame(screen: Screen, mode: Mode, width: u32, height: u32) -> Frame {
+        let session = Session::new(mode, Vec3::ZERO);
+        let worlds: Vec<(String, Mode)> = (0..7).map(|i| (format!("World {i}"), mode)).collect();
+        let state = UiState {
+            screen,
+            session: &session,
+            settings: &Settings::default(),
+            worlds: &worlds,
+            page: 0,
+            armed: Some(1),
+            form: &CreateForm::default(),
+            mouse: (-1.0, -1.0),
+            held_slot: None,
+            weather: Weather::Clear,
+            time_name: "Noon",
+            hurt: 0.5,
+            crosshair: true,
+            message: "",
+        };
+        draw(&state, width, height)
+    }
+
+    #[test]
+    fn menus_fit_on_screen_and_buttons_do_not_overlap() {
+        use Screen::*;
+        for (w, h) in [(640, 360), (1280, 720), (1920, 1080), (800, 900)] {
+            for screen in [Title, Worlds, Create, Settings, Paused, Inventory, Dead] {
+                for mode in [Mode::Survival, Mode::Creative] {
+                    let f = frame(screen, mode, w, h);
+                    for (i, (a, _)) in f.buttons.iter().enumerate() {
+                        assert!(a.x >= 0.0 && a.y >= 0.0, "{screen:?} {w}x{h}");
+                        assert!(a.x + a.w <= w as f32 && a.y + a.h <= h as f32, "{screen:?} {w}x{h} {a:?}");
+                        for (b, _) in &f.buttons[i + 1..] {
+                            let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+                            assert!(apart, "{screen:?} {w}x{h}: {a:?} {b:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn creative_inventory_offers_every_block() {
+        let f = frame(Screen::Inventory, Mode::Creative, 1280, 720);
+        for block in Block::ITEMS {
+            let (r, _) = f.buttons.iter().find(|(_, a)| *a == Action::Take(block)).expect("missing block");
+            assert_eq!(f.action_at((r.x + 1.0, r.y + 1.0)), Some(Action::Take(block)));
+        }
+    }
+
+    #[test]
+    fn typing_respects_the_font_and_the_limits() {
+        let mut form = CreateForm::default();
+        form.type_text("Hi\t~ there_1");
+        assert_eq!(form.name, "Hi there_1");
+        form.type_text(&"x".repeat(100));
+        assert_eq!(form.name.len(), NAME_LIMIT);
+        form.focus = Field::Seed;
+        form.type_text("42");
+        form.backspace();
+        assert_eq!(form.seed, "4");
+    }
+
+    #[test]
+    fn the_hud_has_nothing_to_click() {
+        assert!(frame(Screen::Playing, Mode::Survival, 1280, 720).buttons.is_empty());
+    }
+}
