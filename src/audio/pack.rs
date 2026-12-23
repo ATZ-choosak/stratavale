@@ -45,9 +45,7 @@ impl Pack {
         listed
             .flat_map(|(_, value)| value.split(',').map(str::trim).filter(|v| !v.is_empty()))
             .flat_map(|pattern| self.matching(pattern))
-            .filter_map(|path| {
-                decode(&path, rate).map_err(|e| eprintln!("sound pack: {}: {e}", path.display())).ok()
-            })
+            .filter_map(|path| decode(&path, rate).map_err(|e| eprintln!("sound pack: {}: {e}", path.display())).ok())
             .collect()
     }
 
@@ -79,7 +77,9 @@ fn decode(path: &Path, rate: f32) -> Result<Vec<f32>, String> {
     let from = reader.ident_hdr.audio_sample_rate as f32;
     let mut mono = Vec::new();
     while let Some(packet) = reader.read_dec_packet_itl().map_err(|e| e.to_string())? {
-        mono.extend(packet.chunks(channels).map(|c| c.iter().map(|&s| s as f32 / 32768.0).sum::<f32>() / channels as f32));
+        mono.extend(
+            packet.chunks(channels).map(|c| c.iter().map(|&s| s as f32 / 32768.0).sum::<f32>() / channels as f32),
+        );
     }
     Ok(resample(&mono, from, rate))
 }
@@ -111,16 +111,4 @@ mod tests {
         assert!(pack.clips("pig", 8_000.0).is_empty());
         assert_eq!(resample(&[0.0, 1.0], 1.0, 2.0), [0.0, 0.5, 1.0, 1.0]);
     }
-}
-
-#[test]
-fn temp_local_list_loads() {
-    let pack = Pack::load(Path::new("sound-pack.txt"));
-    for (key, _) in &pack.entries {
-        let clips = pack.clips(key, 44_100.0);
-        let seconds: f32 = clips.iter().map(|c| c.len() as f32 / 44_100.0).sum();
-        println!("{key}: {} files, {seconds:.1}s", clips.len());
-        assert!(!clips.is_empty(), "{key}");
-    }
-    println!("entries {}", pack.entries.len());
 }

@@ -79,6 +79,22 @@ All sounds are made by code when the game starts, so there are no sound files:
 footsteps, mining, breaking and placing, water, buckets, picking up items,
 animals, rain, wind, thunder and menu clicks. Thunder arrives after the flash.
 
+### Your own sounds
+
+Put a `sound-pack.txt` file in the project folder to replace any sound with
+`.ogg` files of your own. It names a folder, then one line for each sound:
+
+```text
+folder=C:/my sounds
+stone=dig/stone*.ogg
+step_stone=step/stone*.ogg
+pig=pig1.ogg, pig2.ogg
+```
+
+The names are those of the files written by `--sounds` below; `step_` in
+front means the footstep version. Sounds without a line keep the built-in one.
+The file is not committed to git. Only share sounds you have the right to share.
+
 To listen to each sound outside the game, write them as WAV files:
 
 ```powershell
