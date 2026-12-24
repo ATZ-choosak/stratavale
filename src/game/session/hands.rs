@@ -80,8 +80,17 @@ impl Session {
 
     pub(super) fn remove(&mut self, p: IVec3, terrain: &mut impl Terrain) -> bool {
         let block = terrain.block(p);
-        if !terrain.set_block(p, Block::Air) {
+        // Picking a ripe plant that fruits again leaves it standing.
+        let again =
+            block.crop().filter(|&(crop, stage)| self.mode == Mode::Survival && stage + 1 == STAGES && crop.regrows());
+        let left = again.map_or(Block::Air, |(crop, _)| crop.block(1));
+        // Fish meal in the bed gives one more.
+        let rich = matches!(terrain.block(p - IVec3::Y).soil(), Some((Feed::Rich, _)));
+        if !terrain.set_block(p, left) {
             return false;
+        }
+        if rich && let Some((crop, _)) = block.crop().filter(|&(_, stage)| stage + 1 == STAGES) {
+            self.drops.spawn(p, crop.produce());
         }
         self.broken.push((p, block));
         self.cues.push((Cue::Break(block), Some(p.as_vec3() + Vec3::splat(0.5))));
@@ -116,9 +125,13 @@ impl Session {
         }
         // Wild seed hides in the grass.
         if block == Block::TallGrass && self.mode == Mode::Survival && roll.is_multiple_of(5) {
-            self.drops.spawn(p, Crop::ALL[(roll / 5) as usize % Crop::ALL.len()].produce());
+            // Mostly of the season, now and then a keepsake for another.
+            let season = self.air.season();
+            let now: Vec<Crop> = Crop::ALL.iter().copied().filter(|c| c.grows_in(season)).collect();
+            let from: &[Crop] = if (roll / 5).is_multiple_of(5) { Crop::ALL } else { &now };
+            self.drops.spawn(p, from[(roll / 25) as usize % from.len()].produce());
         }
-        self.drops.spawn(p, if block == Block::Farmland { Block::Dirt } else { block });
+        self.drops.spawn(p, if block.soil().is_some() { Block::Dirt } else { block });
     }
 
     pub(super) fn launch(&mut self, block: Block) {

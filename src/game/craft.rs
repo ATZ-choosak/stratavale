@@ -78,7 +78,7 @@ const fn recipe(
     Recipe { out, count, needs, station, category }
 }
 
-pub const RECIPES: [Recipe; 22] = {
+pub const RECIPES: [Recipe; 26] = {
     use Block::*;
     use Category::*;
     use Station as S;
@@ -107,6 +107,11 @@ pub const RECIPES: [Recipe; 22] = {
         recipe(SmokedMeat, 1, &[(BearMeat, 1)], S::Furnace, Food),
         recipe(SmokedMeat, 1, &[(RawFish, 1)], S::Furnace, Food),
         recipe(BakedPotato, 1, &[(Potato, 1)], S::Furnace, Food),
+        // Added in 1.9.
+        recipe(WateringCan, 1, &[(Planks, 3), (Stick, 1)], S::Workbench, Tools),
+        recipe(Compost, 2, &[(Leaves, 3)], S::Workbench, Basics),
+        recipe(Compost, 2, &[(PineLeaves, 3)], S::Workbench, Basics),
+        recipe(FishMeal, 2, &[(RawFish, 1), (Compost, 1)], S::Workbench, Basics),
     ]
 };
 
@@ -140,6 +145,7 @@ pub fn where_found(block: Block) -> &'static str {
         Block::Sand => "Deserts and shores",
         Block::Porkchop | Block::Beef | Block::BearMeat | Block::RawFish => "Hunt animals",
         Block::Cotton | Block::Potato => "Grow it. Seed hides in tall grass",
+        Block::Leaves | Block::PineLeaves => "Cut from trees",
         _ => "Craft it",
     }
 }
@@ -240,7 +246,8 @@ mod tests {
     fn everything_can_be_reached_from_bare_hands() {
         // Dug by hand, hunted or grown.
         use Block::{BearMeat, Beef, Cotton, Porkchop, Potato, RawFish, Sand, Wood};
-        let mut have = vec![Wood, Sand, Porkchop, Beef, BearMeat, RawFish, Cotton, Potato];
+        let mut have =
+            vec![Wood, Sand, Porkchop, Beef, BearMeat, RawFish, Cotton, Potato, Block::Leaves, Block::PineLeaves];
         let mut stations = vec![Station::Hand];
         let mut pick = 0;
         for _ in 0..RECIPES.len() {

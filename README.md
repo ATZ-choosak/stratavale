@@ -78,7 +78,7 @@ You can switch mode from the pause menu.
   leaves and plants move in the wind, more strongly in rain and storms.
 - Pigs and cows live on grass, fish in water, and bears on snow. A bear is
   calm until you hit it, then it bites back (survival only).
-- In survival, hearts show health and O2 bubbles appear under water.
+- In survival, gauges in the lower left show health, food and, under water, breath.
 
 ## Crafting
 
@@ -121,13 +121,23 @@ while holding a crop to plant it. Wild seed turns up when you break tall grass.
 A crop needs water within four blocks (or rain) and light, and ripens in about a
 day. Unripe plants only give back what you planted.
 
-| Crop | Grows in |
+| Season | Crops |
 | --- | --- |
-| Rice | Rainy |
-| Corn, cotton | Summer, rainy |
-| Pumpkin | Summer, cool |
-| Potato | Cool |
-| Mushroom | Any season, under cover, no water |
+| Summer | Corn, pumpkin, watermelon, long bean, morning glory, cotton |
+| Rainy | Rice, chili, eggplant, lemongrass, cotton |
+| Cool | Cabbage, carrot, tomato, strawberry, onion, garlic, potato |
+| All but snow | Banana, papaya |
+| Any, under cover | Mushroom (no water) |
+
+Long bean, morning glory, chili, eggplant, tomato, strawberry, banana and papaya
+fruit again after picking.
+
+- **Water:** crops only grow in wet soil. Craft a watering can, fill it at open
+  water and right click the bed. Rain wets open beds, a channel beside a bed
+  keeps it wet, and rice also drinks from water four blocks off. Beds drain
+  overnight; a plant left dry for a day and a half dies.
+- **Fertilizer:** right click an unfed bed with compost (from leaves, or left by
+  spoiled food) to grow faster, or fish meal to grow faster and yield one more.
 
 Out of season, crops wither. A **greenhouse** (glass overhead and a furnace
 within four blocks) grows anything all year.
@@ -210,3 +220,17 @@ saved.
 | `src/noise.rs` | Random noise used everywhere |
 
 Tests: `cargo test --release`
+
+## Textures
+
+Every block face and item icon is its own 16x16 PNG under `assets/textures`
+(`blocks` and `items`). Paint over one and restart the game. A missing or
+wrong-sized file falls back to the built-in picture. To write out any that are
+missing, without overwriting yours:
+
+```
+cargo run --release -- --export-textures assets/textures
+```
+
+Tools held in the hand, crops growing in beds, water, lava and animals are
+still drawn by code.

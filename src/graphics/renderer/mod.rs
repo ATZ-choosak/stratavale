@@ -200,7 +200,20 @@ impl Renderer {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries })
         };
 
-        let globals_layout = layout(&[entry(0, Stage::VERTEX_FRAGMENT, UNIFORM)]);
+        let globals_layout = layout(&[
+            entry(0, Stage::VERTEX_FRAGMENT, UNIFORM),
+            entry(
+                1,
+                Stage::FRAGMENT,
+                wgpu::BindingType::Texture {
+                    sample_type: FILTERED,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+            ),
+            entry(2, Stage::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+        ]);
+        let (tiles, tile_sampler) = block_tiles(&device, &queue);
         let shadow_layout = layout(&[
             entry(0, Stage::FRAGMENT, sampled(wgpu::TextureSampleType::Depth)),
             entry(1, Stage::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
@@ -221,8 +234,16 @@ impl Renderer {
         let globals = uniform_buffer(size_of::<Globals>());
         let hand_globals = uniform_buffer(size_of::<Globals>());
         let post_uniform = uniform_buffer(32);
-        let globals_group = group(&device, &globals_layout, &[globals.as_entire_binding()]);
-        let hand_group = group(&device, &globals_layout, &[hand_globals.as_entire_binding()]);
+        let with_tiles = |uniform: &wgpu::Buffer| {
+            let resources = [
+                uniform.as_entire_binding(),
+                wgpu::BindingResource::TextureView(&tiles),
+                wgpu::BindingResource::Sampler(&tile_sampler),
+            ];
+            group(&device, &globals_layout, &resources)
+        };
+        let globals_group = with_tiles(&globals);
+        let hand_group = with_tiles(&hand_globals);
 
         let compare_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             compare: Some(wgpu::CompareFunction::LessEqual),

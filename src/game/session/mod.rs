@@ -16,7 +16,7 @@ use super::sky::Weather;
 use super::terrain::raycast_until;
 use super::{FELT, HUNGRY, Hit, Inventory, MAX_FOOD, Mode, Stack, Terrain, Vitals, raycast};
 use crate::noise;
-use crate::world::block::{Block, Fluid, Tool};
+use crate::world::block::{Block, Feed, Fluid, Tool};
 use crate::world::block::{Crop, STAGES};
 use crate::world::chunk::HEIGHT;
 use crate::world::fluid::Fluids;
@@ -39,6 +39,8 @@ const EQUIP_SECONDS: f32 = 0.22;
 const STRIKE: f32 = 0.45;
 /// Seconds of holding the button to finish a piece of meat.
 const EAT_SECONDS: f32 = 1.3;
+/// Beds one filling of the watering can will wet.
+pub const CAN_HOLDS: u32 = 16;
 
 /// Mouse buttons held this frame.
 #[derive(Default, Clone, Copy)]
@@ -55,6 +57,10 @@ pub const MADE_SHOWN: f32 = 4.0;
 
 pub struct Session {
     pub farm: Farm,
+    /// Splashes left in the watering can.
+    pub can_water: u32,
+    /// A new day has begun and the beds have not yet drained.
+    day_turned: bool,
     /// The last day seen, to notice a new one.
     day: Option<u32>,
     /// A short message about the world, with the time it has left.
@@ -122,6 +128,8 @@ impl Session {
             mode,
             progress: Progress::default(),
             farm: Farm::default(),
+            can_water: 0,
+            day_turned: false,
             day: None,
             note: None,
             making: None,

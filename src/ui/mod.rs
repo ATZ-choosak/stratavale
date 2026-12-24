@@ -13,7 +13,7 @@ pub use craft::CraftView;
 
 use crate::game::craft::{Category, recipe_for};
 use crate::game::sky::Weather;
-use crate::game::{FELT, HOTBAR, HUNGRY, Inventory, MAX_AIR, Mode, Session};
+use crate::game::{CAN_HOLDS, FELT, HOTBAR, HUNGRY, Inventory, MAX_AIR, MAX_FOOD, Mode, Session};
 use crate::graphics::texture;
 use crate::noise;
 use crate::storage::keys::Bind;
@@ -31,16 +31,20 @@ pub struct UiVertex {
 
 pub type Color = [u8; 4];
 
-const WHITE: Color = [240, 244, 248, 255];
-const DIM: Color = [178, 190, 204, 255];
-const SHADOW: Color = [0, 0, 0, 160];
-const PANEL: Color = [18, 30, 40, 225];
-const SLOT: Color = [66, 86, 102, 235];
-const BUTTON: Color = [36, 92, 96, 240];
-const BUTTON_HOVER: Color = [56, 140, 140, 250];
-const DANGER: Color = [150, 56, 52, 245];
-const ACCENT: Color = [240, 172, 72, 255];
-
+// A field kit: oiled canvas, brass, paper notes and rust.
+const WHITE: Color = [234, 226, 206, 255];
+const DIM: Color = [170, 160, 138, 255];
+const SHADOW: Color = [8, 6, 4, 170];
+const PANEL: Color = [34, 32, 25, 238];
+const EDGE: Color = [128, 108, 70, 255];
+const STITCH: Color = [176, 156, 112, 130];
+const SLOT: Color = [54, 50, 38, 236];
+const BUTTON: Color = [64, 59, 42, 242];
+const BUTTON_HOVER: Color = [104, 84, 48, 252];
+const DANGER: Color = [156, 60, 42, 245];
+const ACCENT: Color = [224, 138, 54, 255];
+const PAPER: Color = [206, 190, 154, 238];
+const INK: Color = [50, 40, 28, 255];
 pub const WORLDS_PER_PAGE: usize = 5;
 pub const NAME_LIMIT: usize = 22;
 pub const SEED_LIMIT: usize = 20;
@@ -224,9 +228,9 @@ pub fn draw(state: &UiState, width: u32, height: u32) -> Frame {
     let full = Rect { x: 0.0, y: 0.0, w: width, h: height };
     let shade = match state.screen {
         Screen::Playing => None,
-        Screen::Title => Some([6, 16, 24, 80]),
-        Screen::Dead => Some([80, 8, 16, 170]),
-        _ => Some([0, 0, 0, 150]),
+        Screen::Title => Some([20, 16, 8, 70]),
+        Screen::Dead => Some([60, 10, 6, 185]),
+        _ => Some([12, 10, 6, 165]),
     };
     if let Some(shade) = shade {
         c.rect(full, shade);
@@ -265,7 +269,7 @@ pub fn draw(state: &UiState, width: u32, height: u32) -> Frame {
         Screen::Controls => c.controls_screen(state),
         Screen::Paused => c.pause_screen(state),
         Screen::Dead => {
-            c.heading("You died");
+            c.heading("You did not make it");
             c.menu_button(2, "Respawn", Action::Respawn);
             c.menu_button(3, "Save and quit to title", Action::SaveAndQuit);
         }

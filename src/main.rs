@@ -30,6 +30,21 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Some(folder) = &options.textures {
+        return match graphics::pack::export(folder) {
+            Ok(written) => {
+                println!("wrote {written} pictures into {}", folder.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some(folder) = graphics::pack::find_folder() {
+        graphics::pack::load(&folder);
+    }
     let result = match options.screenshot.clone() {
         Some(path) => screenshot::capture(&options, &path),
         None if options.bench => bench::run(&options),

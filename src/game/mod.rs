@@ -18,6 +18,6 @@ mod vitals;
 
 pub use cue::Cue;
 pub use inventory::{HOTBAR, Inventory, Mode, SLOTS, Stack};
-pub use session::{Buttons, MADE_SHOWN, Made, Session};
+pub use session::{Buttons, CAN_HOLDS, MADE_SHOWN, Made, Session};
 pub use terrain::{Hit, Terrain, raycast};
 pub use vitals::{FELT, HUNGRY, MAX_AIR, MAX_FOOD, Vitals};

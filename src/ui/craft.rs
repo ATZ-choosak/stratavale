@@ -16,9 +16,9 @@ pub struct CraftView {
     pub ready_only: bool,
 }
 
-const GOOD: Color = [128, 214, 120, 255];
-const BAD: Color = [236, 112, 100, 255];
-const BACKING: Color = [10, 18, 26, 170];
+const GOOD: Color = [150, 188, 92, 255];
+const BAD: Color = [218, 96, 72, 255];
+const BACKING: Color = [16, 13, 8, 180];
 
 fn counted(recipe: &Recipe) -> String {
     match recipe.count {
@@ -59,8 +59,8 @@ impl Canvas {
             h: 300.0 * u,
         };
         let (left, top) = (panel.x, panel.y);
-        self.rect(panel, PANEL);
-        self.centered(top + 8.0 * u, u, "Recipe book", WHITE);
+        self.window(panel);
+        self.centered(top + 9.0 * u, u, "FIELD MANUAL", WHITE);
 
         for (i, category) in Category::ALL.into_iter().enumerate() {
             let r = Rect { x: left + (10.0 + i as f32 * 66.0) * u, y: top + 22.0 * u, w: 62.0 * u, h: 16.0 * u };
@@ -189,7 +189,7 @@ impl Canvas {
             let x = (self.width / 2.0 + if i < rows { -214.0 } else { 4.0 } * u).round();
             let y = (44.0 + (i % rows) as f32 * 40.0) * u;
             let got = progress.has(i);
-            self.rect(Rect { x, y, w: 210.0 * u, h: 34.0 * u }, PANEL);
+            self.plate(Rect { x, y, w: 210.0 * u, h: 34.0 * u }, PANEL, if got { ACCENT } else { EDGE });
             self.rect(
                 Rect { x: x + 6.0 * u, y: y + 11.0 * u, w: 12.0 * u, h: 12.0 * u },
                 if got { ACCENT } else { SLOT },
@@ -243,8 +243,7 @@ impl Canvas {
             let line = format!("Achievement: {}", ACHIEVEMENTS[i].name);
             let width = Self::text_width(&line, u) + 16.0 * u;
             let r = Rect { x: ((self.width - width) / 2.0).round(), y: 54.0 * u, w: width, h: 18.0 * u };
-            self.rect(r, PANEL);
-            self.rect(Rect { h: 2.0 * u, ..r }, ACCENT);
+            self.plate(r, PANEL, ACCENT);
             self.centered(r.y + 6.0 * u, u, &line, WHITE);
         }
         self.craft_news(state);
@@ -252,8 +251,24 @@ impl Canvas {
             self.centered(38.0 * u, u, note, ACCENT);
         }
         let day = session.air.day;
-        let season = format!("{} - day {} of {SEASON_DAYS}", session.air.season().name(), Season::day_in(day));
-        self.centered(8.0 * u, u, &season, WHITE);
+        let season = session.air.season();
+        let today = Season::day_in(day);
+        let name = season.name().to_uppercase();
+        let w = (Self::text_width(&name, u) + 20.0 * u).max(88.0 * u);
+        let card = Rect { x: ((self.width - w) / 2.0).round(), y: 4.0 * u, w, h: 25.0 * u };
+        self.plate(card, PANEL, EDGE);
+        let tint = match season {
+            Season::Summer => [226, 164, 60, 255],
+            Season::Rainy => [104, 150, 180, 255],
+            Season::Cool => [140, 176, 100, 255],
+            Season::Snow => [196, 214, 224, 255],
+        };
+        self.centered(card.y + 5.0 * u, u, &name, tint);
+        for i in 0..SEASON_DAYS {
+            let x = (self.width / 2.0 + (i as f32 * 9.0 - SEASON_DAYS as f32 * 4.5) * u).round();
+            let color = if i < today { tint } else { [92, 84, 62, 255] };
+            self.rect(Rect { x, y: card.y + 16.0 * u, w: 7.0 * u, h: 3.0 * u }, color);
+        }
         if session.mode != Mode::Survival {
             return;
         }
@@ -261,22 +276,23 @@ impl Canvas {
             && let Some(i) = progress.goal()
         {
             let goal = &GOALS[i];
-            self.rect(Rect { x: 6.0 * u, y: 6.0 * u, w: 196.0 * u, h: 42.0 * u }, BACKING);
+            self.plate(Rect { x: 6.0 * u, y: 6.0 * u, w: 196.0 * u, h: 42.0 * u }, PAPER, INK);
+            self.rect(Rect { x: 90.0 * u, y: 3.0 * u, w: 26.0 * u, h: 6.0 * u }, [150, 130, 90, 210]);
             let title = format!("Goal {} of {}", i + 1, GOALS.len());
-            self.text(12.0 * u, 11.0 * u, u, &title, ACCENT);
-            self.text(12.0 * u, 23.0 * u, u, goal.text, WHITE);
-            self.text(12.0 * u, 35.0 * u, u, goal.hint, DIM);
+            self.glyphs(12.0 * u, 12.0 * u, u, &title, [150, 76, 32, 255]);
+            self.glyphs(12.0 * u, 23.0 * u, u, goal.text, INK);
+            self.glyphs(12.0 * u, 35.0 * u, u, goal.hint, [104, 90, 66, 255]);
         }
         if let Some(recipe) = progress.pinned.and_then(recipe_for).map(|i| &RECIPES[i]) {
             let (w, x) = (150.0 * u, self.width - 156.0 * u);
             let h = (18.0 + recipe.needs.len() as f32 * 12.0) * u;
-            self.rect(Rect { x, y: 6.0 * u, w, h }, BACKING);
-            self.text(x + 6.0 * u, 11.0 * u, u, recipe.out.name(), ACCENT);
+            self.plate(Rect { x, y: 6.0 * u, w, h }, PAPER, INK);
+            self.glyphs(x + 6.0 * u, 11.0 * u, u, recipe.out.name(), [150, 76, 32, 255]);
             for (row, &(block, needed)) in recipe.needs.iter().enumerate() {
                 let has = session.inventory.count(block);
                 let line = format!("{} {}/{needed}", block.name(), has.min(needed));
-                let color = if has >= needed { GOOD } else { WHITE };
-                self.text(x + 6.0 * u, (23.0 + row as f32 * 12.0) * u, u, &line, color);
+                let color = if has >= needed { [70, 110, 40, 255] } else { INK };
+                self.glyphs(x + 6.0 * u, (23.0 + row as f32 * 12.0) * u, u, &line, color);
             }
         }
         if let Some(tier) = state.missing_pick {

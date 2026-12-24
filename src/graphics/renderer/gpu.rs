@@ -1,6 +1,7 @@
 //! Making buffers, textures, bind groups and pipelines.
 
 use super::*;
+use crate::graphics::pack;
 
 pub(super) fn upload(device: &wgpu::Device, mesh: &MeshData) -> Option<GpuMesh> {
     if mesh.indices.is_empty() {
@@ -173,4 +174,46 @@ pub(super) fn build(device: &wgpu::Device, shader: &wgpu::ShaderModule, recipe: 
         multiview_mask: None,
         cache: None,
     })
+}
+
+/// The baked surface tiles with their smaller copies. Near ones stay sharp
+/// and far ones blend, so distant ground does not crawl.
+pub(super) fn block_tiles(device: &wgpu::Device, queue: &wgpu::Queue) -> (wgpu::TextureView, wgpu::Sampler) {
+    let pictures = pack::get();
+    let levels = pictures.mips();
+    let size = |side: u32, layers: u32| wgpu::Extent3d { width: side, height: side, depth_or_array_layers: layers };
+    let layers = pictures.layer_count();
+    let tiles = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("block tiles"),
+        size: size(pack::SIZE as u32, layers),
+        mip_level_count: levels.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    for (level, pixels) in levels.iter().enumerate() {
+        let side = pack::SIZE as u32 >> level;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { mip_level: level as u32, ..tiles.as_image_copy() },
+            pixels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: Some(side) },
+            size(side, layers),
+        );
+    }
+    let view = tiles.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: wgpu::FilterMode::Nearest,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        ..Default::default()
+    });
+    (view, sampler)
 }

@@ -51,9 +51,52 @@ impl Canvas {
         }
     }
 
-    /// Text with a drop shadow, `size` in screen pixels per font pixel.
+    /// A rectangle with its corners cut off.
+    pub(super) fn cut(&mut self, r: Rect, corner: f32, color: Color) {
+        let c = corner.min(r.w / 2.0).min(r.h / 2.0);
+        let (right, bottom) = (r.x + r.w, r.y + r.h);
+        self.quad([(r.x + c, r.y), (right - c, r.y), (right, r.y + c), (r.x, r.y + c)], color);
+        self.rect(Rect { y: r.y + c, h: r.h - 2.0 * c, ..r }, color);
+        self.quad([(r.x, bottom - c), (right, bottom - c), (right - c, bottom), (r.x + c, bottom)], color);
+    }
+
+    /// A cut-cornered plate with a rim.
+    pub(super) fn plate(&mut self, r: Rect, fill: Color, edge: Color) {
+        let u = self.unit;
+        self.cut(r, 4.0 * u, edge);
+        self.cut(Rect { x: r.x + u, y: r.y + u, w: r.w - 2.0 * u, h: r.h - 2.0 * u }, 3.5 * u, fill);
+    }
+
+    /// A window: canvas with stitching and a brass pin in each corner.
+    pub(super) fn window(&mut self, r: Rect) {
+        let u = self.unit;
+        self.plate(r, PANEL, EDGE);
+        let mut x = r.x + 9.0 * u;
+        while x + 4.0 * u < r.x + r.w - 9.0 * u {
+            self.rect(Rect { x, y: r.y + 3.0 * u, w: 4.0 * u, h: u }, STITCH);
+            self.rect(Rect { x, y: r.y + r.h - 4.0 * u, w: 4.0 * u, h: u }, STITCH);
+            x += 8.0 * u;
+        }
+        for (px, py) in [(3.0, 3.0), (r.w / u - 6.0, 3.0), (3.0, r.h / u - 6.0), (r.w / u - 6.0, r.h / u - 6.0)] {
+            self.rect(Rect { x: r.x + px * u, y: r.y + py * u, w: 3.0 * u, h: 3.0 * u }, EDGE);
+        }
+    }
+
+    /// Three layers of rock, the mark of the game.
+    pub(super) fn strata(&mut self, x: f32, y: f32, width: f32) {
+        let u = self.unit;
+        for (i, color) in [ACCENT, [150, 106, 66, 255], [96, 92, 78, 255]].into_iter().enumerate() {
+            let top = y + i as f32 * 3.0 * u;
+            let lean = 3.0 * u;
+            let w = width - i as f32 * 8.0 * u;
+            self.quad([(x + lean, top), (x + w + lean, top), (x + w, top + 2.0 * u), (x, top + 2.0 * u)], color);
+        }
+    }
+
+    /// Text with a thin shadow, `size` in screen pixels per font pixel.
     pub(super) fn text(&mut self, x: f32, y: f32, size: f32, text: &str, color: Color) {
-        self.glyphs(x + size, y + size, size, text, SHADOW);
+        let drop = (size * 0.5).max(1.0).round();
+        self.glyphs(x + drop, y + drop, size, text, SHADOW);
         self.glyphs(x, y, size, text, color);
     }
 
@@ -63,16 +106,17 @@ impl Canvas {
     }
 
     pub(super) fn button(&mut self, r: Rect, label: &str, action: Action) {
+        let u = self.unit;
         let hover = r.contains(self.mouse);
-        self.rect(r, if hover { BUTTON_HOVER } else { BUTTON });
-        self.rect(Rect { y: r.y + r.h - self.unit, h: self.unit, ..r }, SHADOW);
-        let size = self.unit;
-        let x = r.x + ((r.w - Self::text_width(label, size)) / 2.0).round();
-        let y = r.y + ((r.h - font::HEIGHT as f32 * size) / 2.0).round();
-        self.text(x, y, size, label, WHITE);
+        self.plate(r, if hover { BUTTON_HOVER } else { BUTTON }, if hover { ACCENT } else { EDGE });
+        if hover {
+            self.rect(Rect { x: r.x + u, y: r.y + 4.0 * u, w: 2.0 * u, h: r.h - 8.0 * u }, ACCENT);
+        }
+        let x = r.x + ((r.w - Self::text_width(label, u)) / 2.0).round();
+        let y = r.y + ((r.h - font::HEIGHT as f32 * u) / 2.0).round();
+        self.text(x, y, u, label, WHITE);
         self.frame.buttons.push((r, action));
     }
-
     /// Top of a menu row and the left edge of the menu column.
     pub(super) fn row(&self, row: usize) -> (f32, f32) {
         let u = self.unit;
@@ -86,7 +130,12 @@ impl Canvas {
     }
 
     pub(super) fn heading(&mut self, text: &str) {
-        self.centered(self.height * 0.1, self.unit * 3.0, text, WHITE);
+        let u = self.unit;
+        let size = u * 3.0;
+        let y = self.height * 0.085;
+        let width = Self::text_width(text, size);
+        self.centered(y, size, text, WHITE);
+        self.strata(((self.width - width) / 2.0).round(), y + 10.0 * size - 4.0 * u, width);
     }
 
     /// The place of entry `i` in a menu of two columns.
@@ -111,8 +160,7 @@ impl Canvas {
         let (x, y) = self.row(row);
         let r = Rect { x, y, w: 180.0 * u, h: 20.0 * u };
         let active = field == focus;
-        self.rect(r, if active { ACCENT } else { SLOT });
-        self.rect(Rect { x: r.x + u, y: r.y + u, w: r.w - 2.0 * u, h: r.h - 2.0 * u }, PANEL);
+        self.plate(r, PANEL, if active { ACCENT } else { EDGE });
         self.text(x - Self::text_width(label, u) - 8.0 * u, y + 6.5 * u, u, label, WHITE);
         if value.is_empty() && !active {
             self.text(x + 6.0 * u, y + 6.5 * u, u, hint, DIM);

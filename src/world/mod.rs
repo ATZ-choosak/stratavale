@@ -2,8 +2,10 @@
 
 pub mod block;
 pub mod chunk;
+pub mod crops;
 pub mod fluid;
 pub mod mesher;
+pub mod shapes;
 pub mod worldgen;
 
 use std::collections::{HashMap, HashSet};
@@ -61,8 +63,8 @@ pub struct World {
 pub fn supported(block: Block, below: Block) -> bool {
     match block.crop() {
         // Mushrooms take to plain earth too.
-        Some((Crop::Mushroom, _)) => matches!(below, Block::Farmland | Block::Dirt),
-        Some(_) => below == Block::Farmland,
+        Some((Crop::Mushroom, _)) => below == Block::Dirt || below.soil().is_some(),
+        Some(_) => below.soil().is_some(),
         None if block.is_plant() => below.supports_plants(),
         None => below.is_solid(),
     }

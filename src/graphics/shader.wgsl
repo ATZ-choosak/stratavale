@@ -28,6 +28,8 @@ struct Globals {
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
+@group(0) @binding(1) var tiles: texture_2d_array<f32>;
+@group(0) @binding(2) var tile_sampler: sampler;
 
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
@@ -144,6 +146,8 @@ struct VertexOut {
     @location(4) @interpolate(flat) material: u32,
     @location(5) @interpolate(flat) face: u32,
     @location(6) glow: f32,
+    // The picture this face shows, or -1 to use its colour.
+    @location(7) @interpolate(flat) layer: i32,
 };
 
 // How far the wind pushes a point. It depends only on the position, so
@@ -173,6 +177,7 @@ fn terrain_out(input: VertexIn, matrix: mat4x4<f32>) -> VertexOut {
     out.sky_light = f32(input.light.y) / 15.0;
     out.material = input.color.a;
     out.face = input.light.z & 7u;
+    out.layer = select(-1, i32(input.color.r), (input.light.z & 16u) != 0u);
     out.glow = f32(input.light.w) / 15.0;
     return out;
 }
@@ -187,62 +192,35 @@ fn vs_shadow(input: VertexIn) -> VertexOut {
     return terrain_out(input, globals.light_view_proj);
 }
 
-// The 16x16 picture on a plant card: 0 = empty, 1 = petal or blade,
-// 2 = stem, 3 = flower centre. Kept in step with `texture.rs`.
-fn plant_texel(material: u32, world: vec3<f32>) -> u32 {
-    let u = clamp((fract(world.x) - 0.12) / 0.76, 0.0, 0.999);
-    let px = floor(u * 16.0);
-    let py = floor(fract(world.y) * 16.0);
-    if material == 7u {
-        let blade = hash3(vec3<f32>(px, floor(world.x), floor(world.z)));
-        let height = 3.0 + floor(blade * 11.0);
-        let gap = hash3(vec3<f32>(px, 5.0, floor(world.x + world.z))) < 0.3;
-        return select(0u, 1u, !gap && py < height);
-    }
-    let dx = px - 7.5;
-    let dy = py - 11.5;
-    let d = dx * dx + dy * dy;
-    if d <= 2.6 {
-        return 3u;
-    }
-    if d <= 13.0 {
-        return 1u;
-    }
-    let stem = px == 7.0 && py < 10.0;
-    let leaves = (py == 3.0 && px >= 8.0 && px <= 10.0) || (py == 5.0 && px >= 4.0 && px <= 6.0);
-    return select(0u, 2u, stem || leaves);
-}
-
 // Plants and grass tufts, drawn as crossed cards.
 fn is_card(material: u32) -> bool {
     return material == 7u || material == 8u;
 }
 
-// Holes in leaves, the empty parts of plant cards and the clear part of glass.
-fn is_hole(input: VertexOut) -> bool {
-    if input.material == 6u {
-        let inside = input.world - face_normal(input.face) * 0.01;
-        return hash3(floor(inside * 8.0) + vec3<f32>(11.0)) < 0.34;
-    }
+// Where a point falls on its picture, in blocks; y runs down.
+fn picture_uv(input: VertexOut) -> vec2<f32> {
+    let p = input.world - face_normal(input.face) * 0.01;
     if is_card(input.material) {
-        return plant_texel(input.material, input.world) == 0u;
+        let u = clamp((fract(input.world.x) - 0.12) / 0.76, 0.001, 0.999);
+        return vec2<f32>(u, clamp(1.0 - fract(input.world.y), 0.001, 0.999));
     }
-    if input.material == 13u {
-        // Only the frame and a glint are drawn.
-        let p = input.world;
-        var at = vec2<f32>(fract(p.x), fract(p.y));
-        if input.face < 2u {
-            at = vec2<f32>(fract(p.z), fract(p.y));
-        } else if input.face < 4u {
-            at = vec2<f32>(fract(p.x), fract(p.z));
-        }
-        let edge = at.x < 0.07 || at.x > 0.93 || at.y < 0.07 || at.y > 0.93;
-        let glint = abs(at.x + at.y - 0.55) < 0.035 && at.x > 0.15 && at.y > 0.15;
-        return !(edge || glint);
+    if input.face < 2u {
+        return vec2<f32>(p.z, -p.y);
     }
-    return false;
+    if input.face < 4u {
+        return p.xz;
+    }
+    return vec2<f32>(p.x, -p.y);
 }
 
+// Clear pixels in the pictures of leaves, plants and glass.
+fn is_hole(input: VertexOut) -> bool {
+    let holed = input.material == 6u || input.material == 13u || is_card(input.material);
+    if !holed || input.layer < 0 {
+        return false;
+    }
+    return textureSampleLevel(tiles, tile_sampler, picture_uv(input), input.layer, 0.0).a < 0.5;
+}
 @fragment
 fn fs_shadow(input: VertexOut) {
     if is_hole(input) {
@@ -290,78 +268,17 @@ fn shade(input: VertexOut) -> vec4<f32> {
     if input.material == 5u {
         return vec4<f32>(apply_fog(lava_color(input, inside), input.world), 1.0);
     }
-    let texel = inside * 16.0;
+    let texel = floor(inside * 16.0);
     let grain = hash3(texel);
-    var base = input.color;
-
-    if input.material == 1u {
-        // Ragged strip of turf hanging over the dirt side.
-        let drop = 0.18 + 0.14 * hash3(vec3<f32>(floor(texel.x), floor(inside.y), floor(texel.z)));
-        if fract(inside.y) > 1.0 - drop {
-            base = vec3<f32>(78.0, 166.0, 112.0) / 255.0;
-        }
-    }
-    if input.material == 4u {
-        // Ore flecks set in grey rock.
-        if hash3(floor(inside * 6.0) + vec3<f32>(31.0)) < 0.62 {
-            base = vec3<f32>(116.0, 114.0, 118.0) / 255.0;
-        }
-    }
-    // Where this point is on its face: across and up, 0 to 1.
-    let across = fract(select(inside.x, inside.z, input.face < 2u));
-    let up = fract(inside.y);
-    if input.material == 9u {
-        // Boards with dark seams and staggered joints.
-        let row = floor(inside.y * 4.0 + select(0.0, inside.z * 4.0, input.face == 2u || input.face == 3u));
-        let joint = fract(across + hash3(vec3<f32>(row, 3.0, 7.0)));
-        if fract(up * 4.0) < 0.14 && input.face != 2u && input.face != 3u || joint < 0.06 {
-            base *= 0.68;
-        }
-    }
-    if input.material == 10u {
-        // A framed top marked into squares, legs and a shelf on the sides.
-        let edge = across < 0.13 || across > 0.87;
-        if input.face == 2u {
-            let z = fract(inside.z);
-            if edge || z < 0.13 || z > 0.87 || abs(across - 0.5) < 0.04 || abs(z - 0.5) < 0.04 {
-                base *= 0.62;
-            }
-        } else if edge || up > 0.8 {
-            base *= 1.2;
-        } else if up < 0.55 {
-            base *= 0.6;
-        }
-    }
-    if input.material == 12u && input.face == 2u && fract(inside.z * 4.0) < 0.4 {
-        // Furrows.
-        base *= 0.7;
-    }
-    var fire = false;
-    if input.material == 11u && input.face != 2u && input.face != 3u {
-        if abs(across - 0.5) < 0.28 && up > 0.12 && up < 0.5 {
-            fire = up < 0.26;
-            base = select(vec3<f32>(0.09, 0.07, 0.07), vec3<f32>(0.98, 0.52, 0.12), fire);
-        } else if up > 0.68 && up < 0.76 {
-            base *= 0.6;
-        }
-    }
-    if is_card(input.material) {
-        let part = plant_texel(input.material, input.world);
-        if part == 2u {
-            base = vec3<f32>(62.0, 132.0, 70.0) / 255.0;
-        } else if part == 3u {
-            base = vec3<f32>(250.0, 222.0, 110.0) / 255.0;
-            if input.color.g > 0.7 {
-                base = vec3<f32>(202.0, 112.0, 34.0) / 255.0;
-            }
-        }
-    }
+    // Sampled for every pixel, so that neighbours agree on how small to read it.
+    let picture = textureSample(tiles, tile_sampler, picture_uv(input), max(input.layer, 0)).rgb;
+    var base = select(input.color, picture, input.layer >= 0);
     // Green things change colour with the season. Pines stay as they are.
-    if base.g > base.r * 1.35 && base.g > base.b * 1.1 {
+    if base.g > base.r * 1.08 && base.g > base.b * 1.15 && input.material != 22u {
         let season = globals.moon.y;
         if season == 0.0 {
             // Parched.
-            base *= vec3<f32>(1.45, 1.02, 0.62);
+            base *= vec3<f32>(1.17, 1.0, 0.76);
         } else if season == 2.0 {
             base *= vec3<f32>(1.12, 0.98, 0.85);
         } else if season == 3.0 {
@@ -374,7 +291,6 @@ fn shade(input: VertexOut) -> vec4<f32> {
             base = vec3<f32>(232.0, 240.0, 248.0) / 255.0;
         }
     }
-    base *= 0.88 + 0.22 * grain;
     let albedo = to_linear(base);
     if input.material == 2u {
         let pulse = 1.1 + 0.15 * sin(globals.camera.w * 2.0 + grain * 6.0);

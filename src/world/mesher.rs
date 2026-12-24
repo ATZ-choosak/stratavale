@@ -6,8 +6,10 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::world::block::{Block, Fluid, MAT_GLASS, MAT_GLOW, MAT_LEAVES, MAT_PLAIN};
+use crate::graphics::pack;
+use crate::world::block::{Block, Fluid, MAT_CACTUS, MAT_GLASS, MAT_GLOW, MAT_LEAVES, MAT_PLAIN};
 use crate::world::chunk::{Chunk, HEIGHT, SIZE};
+use crate::world::shapes::{self, Part};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]
@@ -43,6 +45,8 @@ const WIDE: i32 = SIZE + PAD * 2;
 const MAX_LIGHT: u8 = 15;
 /// Set in a vertex's face byte when the wind should move it.
 const SWAY: u8 = 8;
+/// Set on faces whose colour comes from a picture; its number is in red.
+const TEXTURED: u8 = 16;
 
 struct Face {
     normal: [i32; 3],
@@ -282,22 +286,49 @@ fn torch(mesh: &mut MeshData, [x, y, z]: [i32; 3], sky: u8) {
     }
 }
 
+/// One box of a plant.
+fn boxed(mesh: &mut MeshData, [x, y, z]: [i32; 3], part: Part, (sky, glow): (u8, u8)) {
+    let cell = [x as f32, y as f32, z as f32];
+    for (face_index, face) in FACES.iter().enumerate() {
+        let base = mesh.vertices.len() as u32;
+        for (cu, cv) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+            let corner: [i32; 3] = std::array::from_fn(|k| face.origin[k] + face.u[k] * cu + face.v[k] * cv);
+            let position = std::array::from_fn(|k| cell[k] + if corner[k] == 0 { part.lo[k] } else { part.hi[k] });
+            let sway = if part.sways && corner[1] == 1 { SWAY } else { 0 };
+            let [mut r, g, b] = part.color;
+            let mut sway = sway;
+            if part.material == MAT_CACTUS
+                && let Some(layer) = pack::layer(Block::Cactus, 0)
+            {
+                r = layer;
+                sway |= TEXTURED;
+            }
+            mesh.vertices.push(Vertex {
+                position,
+                color: [r, g, b, part.material],
+                light: [3, sky, face_index as u8 | sway, glow],
+            });
+        }
+        mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+    }
+}
+
 /// Two crossed cards, each with a front and a back.
 fn plant(mesh: &mut MeshData, [x, y, z]: [i32; 3], block: Block, (sky, glow): (u8, u8)) {
-    let (rgb, material) = block.appearance(0);
+    let (mut rgb, material) = block.appearance(0);
+    let mut textured = 0;
+    if let Some(layer) = pack::layer(block, 0) {
+        rgb[0] = layer;
+        textured = TEXTURED;
+    }
     const LO: f32 = 0.12;
     const HI: f32 = 0.88;
-    // Young crops stand lower.
-    let height = match block.crop() {
-        Some((_, 0)) => 0.35,
-        Some((_, 1)) => 0.65,
-        _ => 0.999,
-    };
+    let height = 0.999;
     for [(x0, z0), (x1, z1)] in [[(LO, LO), (HI, HI)], [(LO, HI), (HI, LO)]] {
         let base = mesh.vertices.len() as u32;
         for (px, pz, up) in [(x0, z0, false), (x1, z1, false), (x1, z1, true), (x0, z0, true)] {
             // Lit like the ground; only the tips move in the wind.
-            let face = 2 | if up { SWAY } else { 0 };
+            let face = 2 | textured | if up { SWAY } else { 0 };
             mesh.vertices.push(Vertex {
                 position: [x as f32 + px, y as f32 + if up { height } else { 0.0 }, z as f32 + pz],
                 color: [rgb[0], rgb[1], rgb[2], material],
@@ -326,6 +357,16 @@ pub fn build(around: &Neighborhood, world_x: i32, world_z: i32) -> ChunkMesh {
                     torch(&mut mesh.solid, [world_x + x, y, world_z + z], volume.light(x, y, z).0);
                     continue;
                 }
+                if block == Block::Cactus || block.crop().is_some() {
+                    let at = [world_x + x, y, world_z + z];
+                    let (below, above) = (volume.block(x, y - 1, z), volume.block(x, y + 1, z));
+                    if let Some(parts) = shapes::parts(block, below, above, at) {
+                        for part in parts {
+                            boxed(&mut mesh.solid, at, part, volume.light(x, y, z));
+                        }
+                        continue;
+                    }
+                }
                 if block.is_plant() {
                     let at = [world_x + x, y, world_z + z];
                     let start = mesh.solid.indices.len();
@@ -351,7 +392,12 @@ pub fn build(around: &Neighborhood, world_x: i32, world_z: i32) -> ChunkMesh {
                         continue;
                     }
 
-                    let (rgb, material) = block.appearance(ny);
+                    let (mut rgb, material) = block.appearance(ny);
+                    let mut textured = 0;
+                    if let Some(layer) = pack::layer(block, ny) {
+                        rgb[0] = layer;
+                        textured = TEXTURED;
+                    }
                     let front = [x + nx, y + ny, z + nz];
                     let target = if block.is_water() { &mut mesh.water } else { &mut mesh.solid };
                     let base = target.vertices.len() as u32;
@@ -375,7 +421,12 @@ pub fn build(around: &Neighborhood, world_x: i32, world_z: i32) -> ChunkMesh {
                         target.vertices.push(Vertex {
                             position: [(world_x + x + corner[0]) as f32, py, (world_z + z + corner[2]) as f32],
                             color: [rgb[0], rgb[1], rgb[2], material],
-                            light: [ao, sky, face_index as u8 | if material == MAT_LEAVES { SWAY } else { 0 }, glow],
+                            light: [
+                                ao,
+                                sky,
+                                face_index as u8 | textured | if material == MAT_LEAVES { SWAY } else { 0 },
+                                glow,
+                            ],
                         });
                     }
 

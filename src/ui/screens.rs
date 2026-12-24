@@ -5,17 +5,28 @@ use super::*;
 
 impl Canvas {
     pub(super) fn title_screen(&mut self, state: &UiState) {
-        self.centered(self.height * 0.11, self.unit * 5.0, "STRATAVALE", WHITE);
-        let mut row = 1;
+        let u = self.unit;
+        // Everything stands to one side, leaving the land in view.
+        let x = (self.width * 0.07).round();
+        let size = u * 5.0;
+        let top = (self.height * 0.14).round();
+        let name = "STRATAVALE";
+        self.text(x, top, size, name, WHITE);
+        self.strata(x, top + 9.0 * size, Self::text_width(name, size));
+        self.text(x, top + 9.0 * size + 14.0 * u, u, "Dig in. Plant. Last the winter.", DIM);
+        let mut entries = Vec::new();
         if let Some((name, _)) = state.worlds.first() {
-            self.menu_button(row, &format!("Continue: {name}"), Action::Continue);
-            row += 1;
+            entries.push((format!("Continue: {name}"), Action::Continue));
         }
-        self.menu_button(row, "Worlds", Action::Worlds);
-        self.menu_button(row + 1, "Settings", Action::OpenSettings);
-        self.menu_button(row + 2, "Quit", Action::Quit);
+        entries.push(("Worlds".to_string(), Action::Worlds));
+        entries.push(("Settings".to_string(), Action::OpenSettings));
+        entries.push(("Quit".to_string(), Action::Quit));
+        let first = (self.height * 0.46).round();
+        for (i, (label, action)) in entries.into_iter().enumerate() {
+            let r = Rect { x, y: first + i as f32 * 25.0 * u, w: 180.0 * u, h: 21.0 * u };
+            self.button(r, &label, action);
+        }
     }
-
     pub(super) fn worlds_screen(&mut self, state: &UiState) {
         let u = self.unit;
         self.heading("Worlds");
@@ -126,10 +137,11 @@ impl Canvas {
         // The catalogue of creative is taller than the backpack.
         let tall = if creative { 236.0 } else { 200.0 };
         let top = (self.height * 0.5 - tall / 2.0 * u).round();
-        let panel = Rect { x: (self.width / 2.0 - 132.0 * u).round(), y: top, w: 264.0 * u, h: tall * u };
-        self.rect(panel, PANEL);
+        let half = if creative { 170.0 } else { 132.0 };
+        let panel = Rect { x: (self.width / 2.0 - half * u).round(), y: top, w: 2.0 * half * u, h: tall * u };
+        self.window(panel);
         self.frame.panel = Some(panel);
-        let title = if creative { "All blocks" } else { "Backpack" };
+        let title = if creative { "SUPPLY DEPOT" } else { "BACKPACK" };
         self.centered(top + 8.0 * u, u, title, WHITE);
         let craft = Rect { x: panel.x + panel.w - 52.0 * u, y: top + 5.0 * u, w: 46.0 * u, h: 14.0 * u };
         self.button(craft, "Craft", Action::OpenCrafting);
@@ -142,16 +154,16 @@ impl Canvas {
         let mut hovered = None;
         let hotbar_y = if creative {
             let (side, gap) = (24.0 * u, 3.0 * u);
-            let left = ((self.width - 9.0 * side - 8.0 * gap) / 2.0).round();
+            let left = ((self.width - 12.0 * side - 11.0 * gap) / 2.0).round();
             for (i, &block) in Block::ITEMS.iter().enumerate() {
-                let r = Rect { x: left + (i % 9) as f32 * (side + gap), y: row_y(i / 9), w: side, h: side };
+                let r = Rect { x: left + (i % 12) as f32 * (side + gap), y: row_y(i / 12), w: side, h: side };
                 self.slot(r, Some((block, None)), false);
                 self.frame.buttons.push((r, Action::Take(block)));
                 if r.contains(self.mouse) {
                     hovered = Some(block);
                 }
             }
-            row_y(Block::ITEMS.len().div_ceil(9)) + 6.0 * u
+            row_y(Block::ITEMS.len().div_ceil(12)) + 6.0 * u
         } else {
             for row in 0..3 {
                 self.slot_row(row_y(row), HOTBAR * (row + 1), inventory, true, lifted);

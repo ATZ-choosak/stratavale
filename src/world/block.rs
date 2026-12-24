@@ -100,48 +100,92 @@ pub enum Block {
     Coat,
     SmokedMeat,
     BakedPotato,
+    // Added in 1.9: watered and fed soil, tools for it, and more crops.
+    FarmWet,
+    FarmCompost,
+    FarmCompostWet,
+    FarmRich,
+    FarmRichWet,
+    WateringCan,
+    Compost,
+    FishMeal,
+    WatermelonSprout,
+    WatermelonGrowing,
+    WatermelonRipe,
+    LongBeanSprout,
+    LongBeanGrowing,
+    LongBeanRipe,
+    MorningGlorySprout,
+    MorningGloryGrowing,
+    MorningGloryRipe,
+    ChiliSprout,
+    ChiliGrowing,
+    ChiliRipe,
+    EggplantSprout,
+    EggplantGrowing,
+    EggplantRipe,
+    LemongrassSprout,
+    LemongrassGrowing,
+    LemongrassRipe,
+    CabbageSprout,
+    CabbageGrowing,
+    CabbageRipe,
+    CarrotSprout,
+    CarrotGrowing,
+    CarrotRipe,
+    TomatoSprout,
+    TomatoGrowing,
+    TomatoRipe,
+    StrawberrySprout,
+    StrawberryGrowing,
+    StrawberryRipe,
+    OnionSprout,
+    OnionGrowing,
+    OnionRipe,
+    GarlicSprout,
+    GarlicGrowing,
+    GarlicRipe,
+    BananaSprout,
+    BananaGrowing,
+    BananaRipe,
+    PapayaSprout,
+    PapayaGrowing,
+    PapayaRipe,
+    Watermelon,
+    LongBean,
+    MorningGlory,
+    Chili,
+    Eggplant,
+    Lemongrass,
+    Cabbage,
+    Carrot,
+    Tomato,
+    Strawberry,
+    Onion,
+    Garlic,
+    Banana,
+    Papaya,
 }
 
-/// What can be grown.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Crop {
-    Rice,
-    Potato,
-    Corn,
-    Pumpkin,
-    Cotton,
-    Mushroom,
-}
-
-/// Growth stages of a crop; the last is ready to harvest.
-pub const STAGES: u8 = 3;
-
-impl Crop {
-    pub const ALL: [Crop; 6] = [Crop::Rice, Crop::Potato, Crop::Corn, Crop::Pumpkin, Crop::Cotton, Crop::Mushroom];
-
-    pub fn block(self, stage: u8) -> Block {
-        let first = Block::RiceSprout as usize;
-        Block::ALL[first + self as usize * STAGES as usize + stage.min(STAGES - 1) as usize]
-    }
-
-    /// What a harvest gives, which is also what gets planted.
-    pub fn produce(self) -> Block {
-        match self {
-            Crop::Rice => Block::Rice,
-            Crop::Potato => Block::Potato,
-            Crop::Corn => Block::Corn,
-            Crop::Pumpkin => Block::Pumpkin,
-            Crop::Cotton => Block::Cotton,
-            Crop::Mushroom => Block::Mushroom,
-        }
-    }
-}
+pub use super::crops::{Crop, STAGES};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Pick,
     Axe,
     Hoe,
+    /// A watering can.
+    Can,
+}
+
+/// What has been dug into a bed to feed it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Feed {
+    Nothing,
+    /// Rotted leaves: crops grow faster.
+    Compost,
+    /// Fish meal: faster still to fruit, and more of it.
+    Rich,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -175,12 +219,23 @@ pub const MAT_BENCH: u8 = 10;
 pub const MAT_FURNACE: u8 = 11;
 pub const MAT_SOIL: u8 = 12;
 pub const MAT_GLASS: u8 = 13;
+pub const MAT_DIRT: u8 = 14;
+pub const MAT_STONE: u8 = 15;
+pub const MAT_SAND: u8 = 16;
+pub const MAT_BARK: u8 = 17;
+pub const MAT_SNOW: u8 = 18;
+pub const MAT_GRAVEL: u8 = 19;
+pub const MAT_SLATE: u8 = 20;
+pub const MAT_SANDSTONE: u8 = 21;
+pub const MAT_CACTUS: u8 = 22;
+pub const MAT_TURF: u8 = 23;
+pub const MAT_RINGS: u8 = 24;
 
-pub const GRASS_TOP: [u8; 3] = [78, 166, 112];
+pub const GRASS_TOP: [u8; 3] = [108, 128, 72];
 
 impl Block {
     /// All blocks in numeric order, for reading saved games.
-    const ALL: [Block; 86] = {
+    pub(super) const ALL: [Block; 150] = {
         use Block::*;
         [
             Air,
@@ -269,11 +324,75 @@ impl Block {
             Coat,
             SmokedMeat,
             BakedPotato,
+            FarmWet,
+            FarmCompost,
+            FarmCompostWet,
+            FarmRich,
+            FarmRichWet,
+            WateringCan,
+            Compost,
+            FishMeal,
+            WatermelonSprout,
+            WatermelonGrowing,
+            WatermelonRipe,
+            LongBeanSprout,
+            LongBeanGrowing,
+            LongBeanRipe,
+            MorningGlorySprout,
+            MorningGloryGrowing,
+            MorningGloryRipe,
+            ChiliSprout,
+            ChiliGrowing,
+            ChiliRipe,
+            EggplantSprout,
+            EggplantGrowing,
+            EggplantRipe,
+            LemongrassSprout,
+            LemongrassGrowing,
+            LemongrassRipe,
+            CabbageSprout,
+            CabbageGrowing,
+            CabbageRipe,
+            CarrotSprout,
+            CarrotGrowing,
+            CarrotRipe,
+            TomatoSprout,
+            TomatoGrowing,
+            TomatoRipe,
+            StrawberrySprout,
+            StrawberryGrowing,
+            StrawberryRipe,
+            OnionSprout,
+            OnionGrowing,
+            OnionRipe,
+            GarlicSprout,
+            GarlicGrowing,
+            GarlicRipe,
+            BananaSprout,
+            BananaGrowing,
+            BananaRipe,
+            PapayaSprout,
+            PapayaGrowing,
+            PapayaRipe,
+            Watermelon,
+            LongBean,
+            MorningGlory,
+            Chili,
+            Eggplant,
+            Lemongrass,
+            Cabbage,
+            Carrot,
+            Tomato,
+            Strawberry,
+            Onion,
+            Garlic,
+            Banana,
+            Papaya,
         ]
     };
 
     /// Every block a player can hold, in the order the inventory shows them.
-    pub const ITEMS: [Block; 54] = [
+    pub const ITEMS: [Block; 71] = [
         Block::Grass,
         Block::Dirt,
         Block::Stone,
@@ -328,6 +447,23 @@ impl Block {
         Block::Coat,
         Block::SmokedMeat,
         Block::BakedPotato,
+        Block::WateringCan,
+        Block::Compost,
+        Block::FishMeal,
+        Block::Watermelon,
+        Block::LongBean,
+        Block::MorningGlory,
+        Block::Chili,
+        Block::Eggplant,
+        Block::Lemongrass,
+        Block::Cabbage,
+        Block::Carrot,
+        Block::Tomato,
+        Block::Strawberry,
+        Block::Onion,
+        Block::Garlic,
+        Block::Banana,
+        Block::Papaya,
     ];
 
     pub fn from_u8(value: u8) -> Option<Block> {
@@ -381,19 +517,41 @@ impl Block {
 
     /// The crop growing here and how far along it is.
     pub fn crop(self) -> Option<(Crop, u8)> {
-        let past = (self as usize).checked_sub(Block::RiceSprout as usize)?;
-        let crop = *Crop::ALL.get(past / STAGES as usize)?;
-        Some((crop, (past % STAGES as usize) as u8))
+        Crop::of(self)
+    }
+
+    /// The bed this is: what feeds it and whether it is wet.
+    pub fn soil(self) -> Option<(Feed, bool)> {
+        match self {
+            Block::Farmland => Some((Feed::Nothing, false)),
+            Block::FarmWet => Some((Feed::Nothing, true)),
+            Block::FarmCompost => Some((Feed::Compost, false)),
+            Block::FarmCompostWet => Some((Feed::Compost, true)),
+            Block::FarmRich => Some((Feed::Rich, false)),
+            Block::FarmRichWet => Some((Feed::Rich, true)),
+            _ => None,
+        }
+    }
+
+    pub fn bed(feed: Feed, wet: bool) -> Block {
+        match (feed, wet) {
+            (Feed::Nothing, false) => Block::Farmland,
+            (Feed::Nothing, true) => Block::FarmWet,
+            (Feed::Compost, false) => Block::FarmCompost,
+            (Feed::Compost, true) => Block::FarmCompostWet,
+            (Feed::Rich, false) => Block::FarmRich,
+            (Feed::Rich, true) => Block::FarmRichWet,
+        }
     }
 
     /// The crop that grows from this, if it can be planted.
     pub fn planting(self) -> Option<Crop> {
-        Crop::ALL.into_iter().find(|c| c.produce() == self)
+        Crop::ALL.iter().copied().find(|c| c.produce() == self)
     }
 
     /// Produce and other soft goods, carried and shown as flat pictures.
     pub fn is_goods(self) -> bool {
-        self.planting().is_some() || matches!(self, Block::Coat | Block::BakedPotato)
+        self.planting().is_some() || matches!(self, Block::Coat | Block::BakedPotato | Block::Compost | Block::FishMeal)
     }
 
     /// A cut of meat or fish.
@@ -414,11 +572,7 @@ impl Block {
             Block::RawFish => Some(4.0),
             Block::SmokedMeat => Some(9.0),
             Block::BakedPotato => Some(7.0),
-            Block::Pumpkin => Some(5.0),
-            Block::Corn => Some(4.0),
-            Block::Potato => Some(3.0),
-            Block::Rice | Block::Mushroom => Some(2.0),
-            _ => None,
+            _ => self.planting().and_then(Crop::food),
         }
     }
 
@@ -442,6 +596,7 @@ impl Block {
             Block::StoneAxe => Some((Tool::Axe, 2)),
             Block::IronAxe => Some((Tool::Axe, 4)),
             Block::Hoe => Some((Tool::Hoe, 2)),
+            Block::WateringCan => Some((Tool::Can, 1)),
             _ => None,
         }
     }
@@ -496,7 +651,7 @@ impl Block {
 
     /// Blocks that fully hide the faces behind them and stop light.
     pub fn is_opaque(self) -> bool {
-        self.is_solid() && !self.is_leaves() && self != Block::Glass
+        !matches!(self, Block::Glass | Block::Cactus) && self.is_solid() && !self.is_leaves()
     }
 
     pub fn is_liquid(self) -> bool {
@@ -550,24 +705,17 @@ impl Block {
             Block::Workbench => "Workbench",
             Block::Furnace => "Furnace",
             Block::Anvil => "Anvil",
-            Block::Farmland => "Farmland",
             Block::Glass => "Glass",
-            Block::Rice => "Rice",
-            Block::Potato => "Potato",
-            Block::Corn => "Corn",
-            Block::Pumpkin => "Pumpkin",
-            Block::Cotton => "Cotton",
-            Block::Mushroom => "Mushroom",
+            _ if self.planting().is_some() => self.planting().map_or("", Crop::name),
+            _ if self.soil().is_some() => "Farmland",
+            Block::WateringCan => "Watering can",
+            Block::Compost => "Compost",
+            Block::FishMeal => "Fish meal",
             Block::Hoe => "Hoe",
             Block::Coat => "Warm coat",
             Block::SmokedMeat => "Smoked meat",
             Block::BakedPotato => "Baked potato",
-            Block::RiceSprout | Block::RiceGrowing | Block::RiceRipe => "Rice plant",
-            Block::PotatoSprout | Block::PotatoGrowing | Block::PotatoRipe => "Potato plant",
-            Block::CornSprout | Block::CornGrowing | Block::CornRipe => "Corn plant",
-            Block::PumpkinSprout | Block::PumpkinGrowing | Block::PumpkinRipe => "Pumpkin vine",
-            Block::CottonSprout | Block::CottonGrowing | Block::CottonRipe => "Cotton plant",
-            Block::MushroomSprout | Block::MushroomGrowing | Block::MushroomRipe => "Mushroom patch",
+            _ if self.crop().is_some() => self.crop().map_or("", |(c, _)| c.name()),
             Block::Stick => "Stick",
             Block::CopperIngot => "Copper ingot",
             Block::IronIngot => "Iron ingot",
@@ -590,7 +738,7 @@ impl Block {
             _ if self.needs_support() => Some(0.05),
             Block::Leaves | Block::AmberLeaves | Block::PineLeaves => Some(0.3),
             Block::Dirt | Block::Grass | Block::Sand | Block::Snow | Block::Gravel | Block::Cactus => Some(0.6),
-            Block::Farmland => Some(0.6),
+            _ if self.soil().is_some() => Some(0.6),
             Block::Glass => Some(0.4),
             Block::Wood | Block::Sandstone | Block::Planks | Block::Workbench => Some(1.3),
             Block::Stone => Some(1.8),
@@ -601,27 +749,27 @@ impl Block {
 
     /// Color and shader material for one face. `face_y` is the y part of the normal.
     pub fn appearance(self, face_y: i32) -> ([u8; 3], u8) {
-        let dirt = [134, 96, 68];
+        let dirt = [112, 86, 62];
         match self {
             Block::Air => ([0, 0, 0], MAT_PLAIN),
-            Block::Bedrock => ([48, 44, 52], MAT_PLAIN),
-            Block::Slate => ([78, 80, 96], MAT_PLAIN),
-            Block::Stone => ([134, 132, 130], MAT_PLAIN),
-            Block::Gravel => ([142, 130, 122], MAT_PLAIN),
-            Block::Dirt => (dirt, MAT_PLAIN),
+            Block::Bedrock => ([48, 46, 48], MAT_SLATE),
+            Block::Slate => ([80, 82, 86], MAT_SLATE),
+            Block::Stone => ([124, 118, 108], MAT_STONE),
+            Block::Gravel => ([128, 118, 106], MAT_GRAVEL),
+            Block::Dirt => (dirt, MAT_DIRT),
             Block::Grass => match face_y {
-                1 => (GRASS_TOP, MAT_PLAIN),
-                -1 => (dirt, MAT_PLAIN),
+                1 => (GRASS_TOP, MAT_TURF),
+                -1 => (dirt, MAT_DIRT),
                 _ => (dirt, MAT_GRASS_SIDE),
             },
-            Block::Sand => ([222, 196, 140], MAT_PLAIN),
-            Block::Sandstone => ([196, 160, 108], MAT_PLAIN),
-            Block::Snow => ([232, 240, 248], MAT_PLAIN),
-            Block::Wood if face_y == 0 => ([104, 72, 52], MAT_PLAIN),
-            Block::Wood => ([176, 136, 88], MAT_PLAIN),
-            Block::Leaves => ([52, 128, 72], MAT_LEAVES),
-            Block::AmberLeaves => ([206, 134, 52], MAT_LEAVES),
-            Block::PineLeaves => ([40, 94, 86], MAT_LEAVES),
+            Block::Sand => ([190, 166, 120], MAT_SAND),
+            Block::Sandstone => ([166, 130, 90], MAT_SANDSTONE),
+            Block::Snow => ([220, 226, 230], MAT_SNOW),
+            Block::Wood if face_y == 0 => ([94, 72, 54], MAT_BARK),
+            Block::Wood => ([162, 128, 86], MAT_RINGS),
+            Block::Leaves => ([72, 104, 56], MAT_LEAVES),
+            Block::AmberLeaves => ([170, 112, 46], MAT_LEAVES),
+            Block::PineLeaves => ([48, 80, 62], MAT_LEAVES),
             Block::TallGrass => (GRASS_TOP, MAT_BLADES),
             Block::RedFlower => ([220, 62, 72], MAT_FLOWER),
             Block::YellowFlower => ([246, 206, 62], MAT_FLOWER),
@@ -632,38 +780,37 @@ impl Block {
             Block::Beef => ([186, 64, 60], MAT_PLAIN),
             Block::BearMeat => ([134, 62, 66], MAT_PLAIN),
             Block::RawFish => ([214, 150, 130], MAT_PLAIN),
-            Block::Cactus => ([86, 142, 60], MAT_PLAIN),
+            Block::Cactus => ([92, 122, 70], MAT_CACTUS),
             Block::CoalOre => ([38, 36, 38], MAT_ORE),
             Block::CopperOre => ([232, 126, 66], MAT_ORE),
-            Block::Planks => ([188, 148, 96], MAT_PLANKS),
+            Block::Planks => ([160, 122, 80], MAT_PLANKS),
             Block::Workbench => ([162, 112, 68], MAT_BENCH),
             Block::Furnace => ([112, 108, 108], MAT_FURNACE),
             Block::Anvil => ([66, 68, 80], MAT_PLAIN),
-            Block::Farmland if face_y == 1 => ([108, 74, 50], MAT_SOIL),
-            Block::Farmland => (dirt, MAT_PLAIN),
+            _ if self.soil().is_some() => match (face_y, self.soil()) {
+                (1, Some((feed, wet))) => {
+                    let top = match feed {
+                        Feed::Nothing => [116, 86, 60],
+                        Feed::Compost => [92, 76, 46],
+                        Feed::Rich => [96, 66, 62],
+                    };
+                    (if wet { top.map(|c: u8| (c as u16 * 3 / 5) as u8) } else { top }, MAT_SOIL)
+                }
+                _ => (dirt, MAT_DIRT),
+            },
+            Block::WateringCan => ([132, 146, 150], MAT_PLAIN),
+            Block::Compost => ([104, 88, 52], MAT_PLAIN),
+            Block::FishMeal => ([176, 156, 132], MAT_PLAIN),
             Block::Glass => ([198, 226, 236], MAT_GLASS),
-            Block::Rice => ([236, 232, 214], MAT_PLAIN),
-            Block::Potato => ([196, 160, 104], MAT_PLAIN),
-            Block::Corn => ([246, 206, 62], MAT_PLAIN),
-            Block::Pumpkin => ([236, 130, 40], MAT_PLAIN),
-            Block::Cotton => ([240, 242, 246], MAT_PLAIN),
-            Block::Mushroom => ([196, 96, 80], MAT_PLAIN),
+            _ if self.planting().is_some() => (self.planting().map_or([0; 3], Crop::color), MAT_PLAIN),
             Block::Hoe => ([150, 148, 146], MAT_PLAIN),
             Block::Coat => ([150, 92, 70], MAT_PLAIN),
             Block::SmokedMeat => ([128, 76, 48], MAT_PLAIN),
             Block::BakedPotato => ([226, 170, 76], MAT_PLAIN),
-            _ if self.crop().is_some() => {
-                let (crop, stage) = self.crop().unwrap_or((Crop::Rice, 0));
-                let ripe = match crop {
-                    Crop::Rice => ([226, 196, 92], MAT_BLADES),
-                    Crop::Potato => ([214, 196, 150], MAT_FLOWER),
-                    Crop::Corn => ([246, 206, 62], MAT_FLOWER),
-                    Crop::Pumpkin => ([236, 130, 40], MAT_FLOWER),
-                    Crop::Cotton => ([240, 242, 246], MAT_FLOWER),
-                    Crop::Mushroom => ([196, 96, 80], MAT_FLOWER),
-                };
-                if stage + 1 == STAGES { ripe } else { ([96, 176, 90], MAT_BLADES) }
-            }
+            _ if self.crop().is_some() => match self.crop() {
+                Some((crop, stage)) if stage + 1 == STAGES => (crop.color(), MAT_PLAIN),
+                _ => ([86, 126, 62], MAT_PLAIN),
+            },
             Block::Stick => ([150, 108, 68], MAT_PLAIN),
             Block::CopperIngot | Block::CopperPick => ([224, 132, 78], MAT_PLAIN),
             Block::IronIngot | Block::IronPick | Block::IronAxe => ([214, 220, 228], MAT_PLAIN),

@@ -44,6 +44,8 @@ pub struct WorldMeta {
     pub terrain: u32,
     /// Smelting left in the last lump of coal.
     pub heat: u32,
+    /// Splashes in the watering can.
+    pub water: u32,
     /// Tutorial goals and achievements, one bit each.
     pub goals: u32,
     pub earned: u32,
@@ -72,6 +74,7 @@ impl WorldMeta {
             day: 0,
             terrain: TERRAIN,
             heat: 0,
+            water: 0,
             goals: 0,
             earned: 0,
             pinned: None,
@@ -95,6 +98,7 @@ impl WorldMeta {
             self.selected,
         );
         text += &format!("food={}\nday={}\nterrain={}\n", self.food, self.day, self.terrain);
+        text += &format!("water={}\n", self.water);
         text += &format!("heat={}\ngoals={}\nearned={}\n", self.heat, self.goals, self.earned);
         if let Some(block) = self.pinned {
             text += &format!("pinned={}\n", block as u8);
@@ -139,6 +143,7 @@ impl WorldMeta {
                 "day" => meta.day = value.parse().unwrap_or(0),
                 "terrain" => meta.terrain = value.parse().unwrap_or(1),
                 "heat" => meta.heat = value.parse().unwrap_or(0),
+                "water" => meta.water = value.parse().unwrap_or(0),
                 "goals" => meta.goals = value.parse().unwrap_or(0),
                 "earned" => meta.earned = value.parse().unwrap_or(0),
                 "pinned" => meta.pinned = value.parse().ok().and_then(Block::from_u8),

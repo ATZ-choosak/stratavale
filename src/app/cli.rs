@@ -9,6 +9,7 @@ use crate::graphics::scene;
 use crate::world::block::Block;
 
 pub const USAGE: &str = "usage: stratavale [--seed N] [--distance 3..24] [--sounds FOLDER] [--bench]
+                  [--export-textures FOLDER]
                   [--screenshot FILE.png [--camera X,Y,Z] [--yaw DEG] [--pitch DEG] [--lamp] [--time 0..1] [--weather NAME] [--demo] [--view back|front] [--ui NAME]
                   [--hold ITEM] [--warmth -1..1] [--swim] [--day N] [--shadows 0..4]]";
 
@@ -32,6 +33,8 @@ pub struct Options {
     pub view: scene::Perspective,
     /// Folder to write every sound into, instead of playing.
     pub sounds: Option<PathBuf>,
+    /// Folder to write the block and item pictures into, instead of playing.
+    pub textures: Option<PathBuf>,
     /// Item in the hand, for checking how it looks.
     pub hold: Option<Block>,
     /// Body temperature, to see the edge effects.
@@ -59,6 +62,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> 
         demo: false,
         view: scene::Perspective::First,
         sounds: None,
+        textures: None,
         hold: None,
         warmth: 0.0,
         swim: false,
@@ -89,6 +93,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> 
             "--distance" => options.distance = value.parse::<i32>().map_err(|_| bad())?.clamp(3, 24),
             "--screenshot" => options.screenshot = Some(PathBuf::from(&value)),
             "--sounds" => options.sounds = Some(PathBuf::from(&value)),
+            "--export-textures" => options.textures = Some(PathBuf::from(&value)),
             "--hold" => {
                 let named = |b: &Block| b.name().eq_ignore_ascii_case(&value);
                 options.hold = Some(Block::ITEMS.into_iter().find(named).ok_or_else(bad)?);

@@ -35,7 +35,7 @@ impl Canvas {
             };
             for j in 0..n {
                 for i in 0..n {
-                    let [r, g, b] = texture::cube(block, face_y, i, j).map(|c| (c as f32 * shade) as u8);
+                    let [r, g, b] = texture::cube(block, face_y, i, j, n).map(|c| (c as f32 * shade) as u8);
                     self.quad([at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)], [r, g, b, 255]);
                 }
             }
@@ -44,22 +44,23 @@ impl Canvas {
 
     pub(super) fn slot(&mut self, r: Rect, content: Option<(Block, Option<u32>)>, marked: bool) {
         let u = self.unit;
+        let hover = r.contains(self.mouse);
+        let fill = if hover { BUTTON_HOVER } else { SLOT };
+        self.plate(r, fill, if marked { ACCENT } else { [92, 80, 54, 255] });
         if marked {
-            self.rect(Rect { x: r.x - u, y: r.y - u, w: r.w + 2.0 * u, h: r.h + 2.0 * u }, ACCENT);
+            self.rect(Rect { x: r.x + 4.0 * u, y: r.y + r.h, w: r.w - 8.0 * u, h: 2.0 * u }, ACCENT);
         }
-        self.rect(r, if r.contains(self.mouse) { BUTTON_HOVER } else { SLOT });
         if let Some((block, count)) = content {
             let pad = 3.0 * u;
             self.block_icon(r.x + pad, r.y + pad, r.w - 2.0 * pad, block);
-            if let Some(count) = count {
+            if let Some(count) = count.filter(|&n| n > 1) {
                 let label = count.to_string();
                 let size = (u / 2.0).max(1.0);
-                let x = r.x + r.w - Self::text_width(&label, size) - size * 2.0;
-                self.text(x, r.y + r.h - 8.0 * size, size, &label, WHITE);
+                let x = r.x + r.w - Self::text_width(&label, size) - size * 4.0;
+                self.text(x, r.y + r.h - 10.0 * size, size, &label, WHITE);
             }
         }
     }
-
     /// A row of nine inventory slots starting at `first`.
     pub(super) fn slot_row(
         &mut self,
@@ -82,8 +83,12 @@ impl Canvas {
 
     pub(super) fn crosshair(&mut self) {
         let (cx, cy, u) = ((self.width / 2.0).round(), (self.height / 2.0).round(), self.unit);
-        self.rect(Rect { x: cx - 5.0 * u, y: cy - u / 2.0, w: 10.0 * u, h: u }, WHITE);
-        self.rect(Rect { x: cx - u / 2.0, y: cy - 5.0 * u, w: u, h: 10.0 * u }, WHITE);
+        self.rect(Rect { x: cx - u, y: cy - u, w: 2.0 * u, h: 2.0 * u }, WHITE);
+        for (dx, dy, w, h) in
+            [(-7.0, -0.5, 3.0, 1.0), (4.0, -0.5, 3.0, 1.0), (-0.5, -7.0, 1.0, 3.0), (-0.5, 4.0, 1.0, 3.0)]
+        {
+            self.rect(Rect { x: cx + dx * u, y: cy + dy * u, w: w * u, h: h * u }, [234, 226, 206, 170]);
+        }
     }
 
     pub(super) fn bar(&mut self, r: Rect, fraction: f32, color: Color) {
@@ -98,126 +103,84 @@ impl Canvas {
         let y = self.height - 30.0 * u;
         let width = 9.0 * 24.0 * u + 8.0 * 3.0 * u;
         let left = ((self.width - width) / 2.0).round();
+        // The belt the pouches hang from.
+        self.plate(
+            Rect { x: left - 5.0 * u, y: y - 4.0 * u, w: width + 10.0 * u, h: 32.0 * u },
+            [46, 34, 22, 225],
+            EDGE,
+        );
         self.slot_row(y, 0, &session.inventory, survival, Some(session.inventory.selected));
+        for (i, slot) in session.inventory.slots.iter().take(HOTBAR).enumerate() {
+            let x = left + i as f32 * 27.0 * u;
+            self.glyphs(x + 3.0 * u, y + 2.0 * u, (u / 2.0).max(1.0), &(i + 1).to_string(), DIM);
+            if slot.is_some_and(|s| s.block == Block::WateringCan) && survival {
+                let gauge = Rect { x: x + 4.0 * u, y: y + 19.0 * u, w: 16.0 * u, h: 2.0 * u };
+                self.bar(gauge, session.can_water as f32 / CAN_HOLDS as f32, [96, 160, 196, 255]);
+            }
+        }
 
         if let Some(block) = session.inventory.selected_block() {
-            let lift = if survival { 46.0 } else { 14.0 };
-            self.centered(y - lift * u, u, block.name(), WHITE);
+            self.centered(y - 14.0 * u, u, block.name(), WHITE);
         }
         if survival {
-            let vitals = &session.vitals;
-            let row = y - 14.0 * u;
-            // Ten hearts, two health each; they shake after a hit.
-            let health = vitals.health.ceil() as i32;
-            for i in 0..10 {
-                let shake = if state.hurt > 0.0 {
-                    ((state.hurt * 40.0 + i as f32 * 2.3).sin() * 2.0 * state.hurt).round() * u
-                } else {
-                    0.0
-                };
-                let fill = (health - i * 2).clamp(0, 2);
-                self.heart(left + i as f32 * 10.0 * u, row + shake, fill);
-            }
-            // Food on the right, emptying from the middle outward.
-            let food = vitals.food.ceil() as i32;
-            let first = left + width - 99.0 * u;
-            for i in 0..10 {
-                let fill = (food - (9 - i) * 2).clamp(0, 2);
-                self.drumstick(first + i as f32 * 10.0 * u, row, fill);
-            }
-            if vitals.air < MAX_AIR {
-                let bubbles = vitals.air.ceil() as i32;
-                self.text(first - 15.0 * u, row - 9.0 * u, u, "O2", [150, 214, 255, 255]);
-                for i in 0..10 {
-                    self.bubble(first + i as f32 * 10.0 * u, row - 10.0 * u, i < bubbles);
-                }
-            }
-            let states = [
-                (vitals.warmth < -FELT, "Cold", [170, 220, 255, 255]),
-                (vitals.warmth > FELT, "Hot", [255, 160, 70, 255]),
-                (vitals.wet > 0.3, "Wet", [110, 170, 240, 255]),
-                (vitals.food <= HUNGRY, "Hungry", [236, 190, 110, 255]),
-            ];
-            let mut x = left;
-            for (_, name, color) in states.into_iter().filter(|s| s.0) {
-                self.text(x, row - 9.0 * u, u, name, color);
-                x += Self::text_width(name, u) + 6.0 * u;
-            }
+            self.vitals_card(state);
         }
     }
 
-    /// `fill`: 0 eaten, 1 half, 2 full.
-    pub(super) fn drumstick(&mut self, x: f32, y: f32, fill: i32) {
-        const LEG: [&str; 9] = [
-            "   ####  ",
-            "  #o*oo# ",
-            " #o*oooo#",
-            " #oooooo#",
-            " #ooooo# ",
-            "  #ooo#  ",
-            " ##b##   ",
-            "#bbb#    ",
-            "#b##     ",
-        ];
-        self.sprite(x, y, &LEG, |c, col| {
-            let meat = fill == 2 || (fill == 1 && col >= 5);
-            match c {
-                '#' => Some([44, 22, 12, 255]),
-                'b' => Some([236, 228, 208, 255]),
-                '*' if meat => Some([242, 180, 112, 255]),
-                'o' | '*' => Some(if meat { [182, 100, 48, 255] } else { [70, 52, 44, 220] }),
-                _ => None,
-            }
-        });
-    }
-
-    /// Pixel art from rows of characters; each character picks a colour.
-    pub(super) fn sprite(&mut self, x: f32, y: f32, rows: &[&str], color_of: impl Fn(char, usize) -> Option<Color>) {
+    /// Health, food and breath as labelled gauges in the lower left corner.
+    fn vitals_card(&mut self, state: &UiState) {
         let u = self.unit;
-        for (row, line) in rows.iter().enumerate() {
-            for (col, c) in line.chars().enumerate() {
-                if let Some(color) = color_of(c, col) {
-                    self.rect(Rect { x: x + col as f32 * u, y: y + row as f32 * u, w: u, h: u }, color);
+        let vitals = &state.session.vitals;
+        let mut gauges = vec![
+            ("HEALTH", vitals.health / 20.0, [178, 66, 48, 255]),
+            ("FOOD", vitals.food / MAX_FOOD, [196, 144, 60, 255]),
+        ];
+        if vitals.air < MAX_AIR {
+            gauges.push(("BREATH", vitals.air / MAX_AIR, [96, 150, 180, 255]));
+        }
+        let rows = gauges.len() as f32;
+        let shake = if state.hurt > 0.0 { ((state.hurt * 40.0).sin() * 2.0 * state.hurt).round() * u } else { 0.0 };
+        let card = Rect {
+            x: 5.0 * u + shake,
+            y: self.height - (rows * 13.0 + 11.0) * u,
+            w: 124.0 * u,
+            h: (rows * 13.0 + 6.0) * u,
+        };
+        // Below the belt on a narrow screen, so it stays clear of it.
+        let belt = (self.width - 250.0 * u) / 2.0;
+        let lift = if card.x + card.w > belt { 34.0 * u } else { 0.0 };
+        let card = Rect { y: card.y - lift, ..card };
+        self.plate(card, PANEL, EDGE);
+        for (i, (name, fraction, color)) in gauges.into_iter().enumerate() {
+            let row = card.y + (5.0 + i as f32 * 13.0) * u;
+            let small = (u / 2.0).max(1.0);
+            self.text(card.x + 6.0 * u, row + 2.0 * u, small, name, DIM);
+            // Ten notches that empty from the right.
+            for notch in 0..10 {
+                let x = card.x + (40.0 + notch as f32 * 7.8) * u;
+                let part = (fraction * 10.0 - notch as f32).clamp(0.0, 1.0);
+                let lean = 2.0 * u;
+                let slice = |w: f32| [(x + lean, row), (x + lean + w, row), (x + w, row + 8.0 * u), (x, row + 8.0 * u)];
+                self.quad(slice(6.0 * u), [14, 12, 8, 210]);
+                if part > 0.0 {
+                    self.quad(slice(6.0 * u * part), color);
                 }
             }
         }
-    }
-
-    /// `fill`: 0 empty, 1 half, 2 full.
-    pub(super) fn heart(&mut self, x: f32, y: f32, fill: i32) {
-        const HEART: [&str; 8] =
-            [" ##   ## ", "#oo# #oo#", "#o*oooooo", "#ooooooo#", " #ooooo# ", "  #ooo#  ", "   #o#   ", "    #    "];
-        self.sprite(x, y, &HEART, |c, col| {
-            let red = fill == 2 || (fill == 1 && col <= 4);
-            match c {
-                '#' => Some([40, 8, 14, 255]),
-                '*' if red => Some([255, 190, 196, 255]),
-                'o' | '*' => Some(if red { [226, 44, 60, 255] } else { [70, 44, 52, 220] }),
-                _ => None,
-            }
-        });
-    }
-
-    pub(super) fn bubble(&mut self, x: f32, y: f32, full: bool) {
-        const BUBBLE: [&str; 9] = [
-            "  #####  ",
-            " #ooooo# ",
-            "#o**oooo#",
-            "#o*ooooo#",
-            "#ooooooo#",
-            "#ooooooo#",
-            "#ooooooo#",
-            " #ooooo# ",
-            "  #####  ",
+        let states = [
+            (vitals.warmth < -FELT, "COLD", [160, 200, 224, 255]),
+            (vitals.warmth > FELT, "HOT", [232, 138, 60, 255]),
+            (vitals.wet > 0.3, "WET", [110, 160, 200, 255]),
+            (vitals.food <= HUNGRY, "HUNGRY", [212, 164, 92, 255]),
         ];
-        self.sprite(x, y, &BUBBLE, |c, _| match c {
-            '#' => Some(if full { [190, 232, 255, 255] } else { [90, 110, 130, 150] }),
-            '*' if full => Some([255, 255, 255, 255]),
-            'o' if full => Some([64, 156, 226, 220]),
-            _ => None,
-        });
+        let mut x = card.x;
+        for (_, name, color) in states.into_iter().filter(|s| s.0) {
+            let w = Self::text_width(name, u) + 8.0 * u;
+            self.plate(Rect { x, y: card.y - 14.0 * u, w, h: 12.0 * u }, PANEL, color);
+            self.text(x + 4.0 * u, card.y - 11.5 * u, u, name, color);
+            x += w + 3.0 * u;
+        }
     }
-
     /// Red splashes creeping in from the corners; `strength` is 0..1.
     pub(super) fn blood(&mut self, strength: f32) {
         if strength <= 0.0 {

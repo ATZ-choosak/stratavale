@@ -33,6 +33,7 @@ impl App {
         meta.day = self.environment.day;
         meta.terrain = self.terrain;
         meta.heat = session.heat;
+        meta.water = session.can_water;
         meta.goals = session.progress.goals;
         meta.earned = session.progress.earned;
         meta.pinned = session.progress.pinned;
@@ -76,6 +77,7 @@ impl App {
             session.respawn(self.spawn);
         }
         session.heat = meta.heat;
+        session.can_water = meta.water;
         session.progress.goals = meta.goals;
         session.progress.earned = meta.earned;
         session.progress.pinned = meta.pinned;
