@@ -263,6 +263,7 @@ impl App {
         self.armed = None;
         self.frame = None;
         self.session.mining = None;
+        self.session.lower_weapon();
         self.set_captured(screen == Screen::Playing);
     }
 }

@@ -25,8 +25,10 @@ use crate::world::supported;
 mod crafting;
 mod farming;
 mod hands;
+mod weapons;
 
 pub use crafting::{Made, Making};
+pub use weapons::{Arrow, DRAW_SECONDS, RELOAD_SECONDS};
 
 const REACH: f32 = 5.5;
 /// Delay between repeated actions while a mouse button is held.
@@ -98,6 +100,16 @@ pub struct Session {
     pub broken: Vec<(IVec3, Block)>,
     pub mobs: Mobs,
     pub drops: Drops,
+    /// Arrows in the air.
+    pub arrows: Vec<Arrow>,
+    /// How long the bow has been drawn, 0 when it is not.
+    pub draw: f32,
+    /// The snap of a bowstring just loosed, 1 down to 0.
+    pub recoil: f32,
+    /// Time still needed to load the musket.
+    pub reload: f32,
+    /// Musket shots since last drained, for the smoke.
+    pub smoke: Vec<(Vec3, Vec3)>,
     /// Sounds to play, drained every frame.
     pub cues: Vec<Heard>,
     /// The weather outside, set by whoever runs the game.
@@ -152,6 +164,11 @@ impl Session {
             broken: Vec::new(),
             mobs: Mobs::default(),
             drops: Drops::default(),
+            arrows: Vec::new(),
+            draw: 0.0,
+            recoil: 0.0,
+            reload: 0.0,
+            smoke: Vec::new(),
             cues: Vec::new(),
             air: Air::default(),
             around: Surroundings::default(),
@@ -224,6 +241,7 @@ impl Session {
         self.vitals = Vitals::default();
         self.mining = None;
         self.making = None;
+        self.lower_weapon();
     }
 
     /// Camera offset from walking: (sideways, upward) in blocks.
@@ -268,6 +286,10 @@ impl Session {
         // Too hungry to run, and the cold stiffens the legs.
         input.sprint &= !survival || self.vitals.food > HUNGRY;
         self.player.pace = if survival && self.vitals.warmth < -FELT { 0.78 } else { 1.0 };
+        // Creeping: crouched and on dry ground, slower and much quieter.
+        if self.sneaking && self.player.on_ground {
+            self.player.pace *= 0.4;
+        }
         let fallen = self.player.update(input, dt, &|p| terrain.block(p));
 
         let speed = self.player.velocity.with_y(0.0).length();
@@ -283,6 +305,7 @@ impl Session {
         if held != self.held {
             self.held = held;
             self.equip = 0.0;
+            self.lower_weapon();
         }
         self.equip = (self.equip + dt / EQUIP_SECONDS).min(1.0);
 
@@ -303,9 +326,16 @@ impl Session {
             let torch = self.inventory.selected_block() == Some(Block::Torch);
             self.around = climate::surroundings(terrain, self.player.position, self.air, torch);
             let swimming = feet.is_water() || waist.is_water();
-            // A coat carried is a coat worn.
-            if self.around.warmth < 0.0 && self.inventory.count(Block::Coat) > 0 {
-                self.around.warmth = (self.around.warmth + 0.35).min(0.0);
+            // A coat carried is a coat worn, and fur is the warmer of the two.
+            let coat = if self.inventory.count(Block::FurCoat) > 0 {
+                0.6
+            } else if self.inventory.count(Block::Coat) > 0 {
+                0.35
+            } else {
+                0.0
+            };
+            if self.around.warmth < 0.0 {
+                self.around.warmth = (self.around.warmth + coat).min(0.0);
             }
             self.vitals.feel(dt, self.around.warmth, swimming, self.around.rained_on);
             self.prick_wait -= dt;
@@ -316,6 +346,17 @@ impl Session {
         }
 
         self.pass_time(dt, terrain);
+        self.mobs.stir = if !survival {
+            0.0
+        } else if speed < 0.5 {
+            3.0
+        } else if self.sneaking {
+            4.0
+        } else if speed > 6.0 {
+            16.0
+        } else {
+            9.0
+        };
         let damage = self.mobs.update(dt, terrain, self.player.position, survival);
         if damage > 0.0 {
             self.vitals.hurt(damage);
@@ -328,9 +369,17 @@ impl Session {
             for _ in 0..count {
                 self.drops.spawn((at + Vec3::Y * 0.2).floor().as_ivec3(), meat);
             }
+            if kind.hides() > 0 {
+                let hides =
+                    1 + noise::hash(at.z.to_bits() as u64, at.x.to_bits() as i32, 6, 11) % u64::from(kind.hides());
+                for _ in 0..hides {
+                    self.drops.spawn((at + Vec3::Y * 0.2).floor().as_ivec3(), Block::Hide);
+                }
+            }
         }
         self.attack(buttons.attack, dt, terrain);
         self.place(buttons.place, dt, terrain);
+        self.fly_arrows(dt, terrain);
         self.fluids.tick(dt, terrain);
         let picked = self.drops.update(dt, terrain, self.player.position, &mut self.inventory);
         if picked > 0 {

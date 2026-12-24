@@ -239,6 +239,9 @@ impl Session {
         if !held {
             self.place_wait = 0.0;
         }
+        if self.wield(held, fresh, dt, terrain) {
+            return;
+        }
         if self.tend(held, dt, terrain) {
             return;
         }

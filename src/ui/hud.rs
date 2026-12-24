@@ -120,7 +120,33 @@ impl Canvas {
         }
 
         if let Some(block) = session.inventory.selected_block() {
-            self.centered(y - 14.0 * u, u, block.name(), WHITE);
+            let ammunition = match block {
+                Block::Bow => Some((Block::Arrow, "arrows")),
+                Block::Musket => Some((Block::Bullet, "balls")),
+                _ => None,
+            };
+            let label = match ammunition {
+                Some((item, called)) if survival => {
+                    format!("{} - {} {called}", block.name(), session.inventory.count(item))
+                }
+                _ => block.name().to_string(),
+            };
+            self.centered(y - 14.0 * u, u, &label, WHITE);
+            // Under the crosshair: how far the bow is drawn, or the loading.
+            let progress = match block {
+                Block::Bow if session.draw > 0.0 => Some(session.draw / DRAW_SECONDS),
+                Block::Musket if session.reload > 0.0 => Some(1.0 - session.reload / RELOAD_SECONDS),
+                _ => None,
+            };
+            if let Some(progress) = progress {
+                let gauge = Rect {
+                    x: (self.width / 2.0 - 16.0 * u).round(),
+                    y: (self.height / 2.0 + 10.0 * u).round(),
+                    w: 32.0 * u,
+                    h: 2.0 * u,
+                };
+                self.bar(gauge, progress, if progress >= 1.0 { ACCENT } else { WHITE });
+            }
         }
         if survival {
             self.vitals_card(state);

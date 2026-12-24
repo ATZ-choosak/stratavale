@@ -165,6 +165,19 @@ pub enum Block {
     Garlic,
     Banana,
     Papaya,
+    // Added in 2.0: hunting.
+    /// Saltpetre in the rock, for gunpowder.
+    NiterOre,
+    Rope,
+    Gunpowder,
+    Arrow,
+    Bullet,
+    Bow,
+    Musket,
+    Hide,
+    FurCoat,
+    Venison,
+    RabbitMeat,
 }
 
 pub use super::crops::{Crop, STAGES};
@@ -176,6 +189,8 @@ pub enum Tool {
     Hoe,
     /// A watering can.
     Can,
+    Bow,
+    Gun,
 }
 
 /// What has been dug into a bed to feed it.
@@ -235,7 +250,7 @@ pub const GRASS_TOP: [u8; 3] = [108, 128, 72];
 
 impl Block {
     /// All blocks in numeric order, for reading saved games.
-    pub(super) const ALL: [Block; 150] = {
+    pub(super) const ALL: [Block; 161] = {
         use Block::*;
         [
             Air,
@@ -388,11 +403,22 @@ impl Block {
             Garlic,
             Banana,
             Papaya,
+            NiterOre,
+            Rope,
+            Gunpowder,
+            Arrow,
+            Bullet,
+            Bow,
+            Musket,
+            Hide,
+            FurCoat,
+            Venison,
+            RabbitMeat,
         ]
     };
 
     /// Every block a player can hold, in the order the inventory shows them.
-    pub const ITEMS: [Block; 71] = [
+    pub const ITEMS: [Block; 82] = [
         Block::Grass,
         Block::Dirt,
         Block::Stone,
@@ -464,6 +490,17 @@ impl Block {
         Block::Garlic,
         Block::Banana,
         Block::Papaya,
+        Block::NiterOre,
+        Block::Rope,
+        Block::Gunpowder,
+        Block::Arrow,
+        Block::Bullet,
+        Block::Bow,
+        Block::Musket,
+        Block::Hide,
+        Block::FurCoat,
+        Block::Venison,
+        Block::RabbitMeat,
     ];
 
     pub fn from_u8(value: u8) -> Option<Block> {
@@ -551,12 +588,34 @@ impl Block {
 
     /// Produce and other soft goods, carried and shown as flat pictures.
     pub fn is_goods(self) -> bool {
-        self.planting().is_some() || matches!(self, Block::Coat | Block::BakedPotato | Block::Compost | Block::FishMeal)
+        self.planting().is_some()
+            || matches!(
+                self,
+                Block::Coat
+                    | Block::BakedPotato
+                    | Block::Compost
+                    | Block::FishMeal
+                    | Block::Rope
+                    | Block::Gunpowder
+                    | Block::Arrow
+                    | Block::Bullet
+                    | Block::Hide
+                    | Block::FurCoat
+            )
     }
 
     /// A cut of meat or fish.
     pub fn is_meat(self) -> bool {
-        matches!(self, Block::Porkchop | Block::Beef | Block::BearMeat | Block::RawFish | Block::SmokedMeat)
+        matches!(
+            self,
+            Block::Porkchop
+                | Block::Beef
+                | Block::BearMeat
+                | Block::RawFish
+                | Block::SmokedMeat
+                | Block::Venison
+                | Block::RabbitMeat
+        )
     }
 
     pub fn is_bucket(self) -> bool {
@@ -570,6 +629,8 @@ impl Block {
             Block::Beef => Some(8.0),
             Block::BearMeat => Some(7.0),
             Block::RawFish => Some(4.0),
+            Block::Venison => Some(8.0),
+            Block::RabbitMeat => Some(4.0),
             Block::SmokedMeat => Some(9.0),
             Block::BakedPotato => Some(7.0),
             _ => self.planting().and_then(Crop::food),
@@ -597,6 +658,8 @@ impl Block {
             Block::IronAxe => Some((Tool::Axe, 4)),
             Block::Hoe => Some((Tool::Hoe, 2)),
             Block::WateringCan => Some((Tool::Can, 1)),
+            Block::Bow => Some((Tool::Bow, 1)),
+            Block::Musket => Some((Tool::Gun, 1)),
             _ => None,
         }
     }
@@ -606,7 +669,7 @@ impl Block {
         match self {
             Block::Stone | Block::Slate | Block::Sandstone | Block::CoalOre | Block::Furnace | Block::Anvil => 1,
             Block::CopperOre => 2,
-            Block::IronOre => 3,
+            Block::IronOre | Block::NiterOre => 3,
             Block::Lumen => 4,
             _ => 0,
         }
@@ -701,6 +764,17 @@ impl Block {
             Block::IronOre => "Iron ore",
             Block::Lumen => "Lumen crystal",
             Block::CopperOre => "Copper ore",
+            Block::NiterOre => "Saltpetre ore",
+            Block::Rope => "Rope",
+            Block::Gunpowder => "Gunpowder",
+            Block::Arrow => "Arrow",
+            Block::Bullet => "Musket ball",
+            Block::Bow => "Bow",
+            Block::Musket => "Musket",
+            Block::Hide => "Hide",
+            Block::FurCoat => "Fur coat",
+            Block::Venison => "Venison",
+            Block::RabbitMeat => "Rabbit meat",
             Block::Planks => "Planks",
             Block::Workbench => "Workbench",
             Block::Furnace => "Furnace",
@@ -783,6 +857,17 @@ impl Block {
             Block::Cactus => ([92, 122, 70], MAT_CACTUS),
             Block::CoalOre => ([38, 36, 38], MAT_ORE),
             Block::CopperOre => ([232, 126, 66], MAT_ORE),
+            Block::NiterOre => ([232, 230, 206], MAT_ORE),
+            Block::Rope => ([180, 160, 104], MAT_PLAIN),
+            Block::Gunpowder => ([78, 74, 80], MAT_PLAIN),
+            Block::Arrow => ([162, 122, 78], MAT_PLAIN),
+            Block::Bullet => ([148, 150, 162], MAT_PLAIN),
+            Block::Bow => ([152, 104, 62], MAT_PLAIN),
+            Block::Musket => ([120, 124, 138], MAT_PLAIN),
+            Block::Hide => ([170, 122, 80], MAT_PLAIN),
+            Block::FurCoat => ([112, 78, 54], MAT_PLAIN),
+            Block::Venison => ([160, 56, 52], MAT_PLAIN),
+            Block::RabbitMeat => ([222, 160, 140], MAT_PLAIN),
             Block::Planks => ([160, 122, 80], MAT_PLANKS),
             Block::Workbench => ([162, 112, 68], MAT_BENCH),
             Block::Furnace => ([112, 108, 108], MAT_FURNACE),

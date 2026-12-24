@@ -13,7 +13,9 @@ pub use craft::CraftView;
 
 use crate::game::craft::{Category, recipe_for};
 use crate::game::sky::Weather;
-use crate::game::{CAN_HOLDS, FELT, HOTBAR, HUNGRY, Inventory, MAX_AIR, MAX_FOOD, Mode, Session};
+use crate::game::{
+    CAN_HOLDS, DRAW_SECONDS, FELT, HOTBAR, HUNGRY, Inventory, MAX_AIR, MAX_FOOD, Mode, RELOAD_SECONDS, Session,
+};
 use crate::graphics::texture;
 use crate::noise;
 use crate::storage::keys::Bind;

@@ -26,6 +26,10 @@ pub enum Cue {
     Burn,
     /// The player struck an animal.
     Hit,
+    /// A bowstring, a musket and an arrow striking wood or stone.
+    Twang,
+    Shot,
+    Thud,
     Call(Kind),
 }
 

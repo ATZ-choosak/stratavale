@@ -137,7 +137,7 @@ impl Canvas {
         // The catalogue of creative is taller than the backpack.
         let tall = if creative { 236.0 } else { 200.0 };
         let top = (self.height * 0.5 - tall / 2.0 * u).round();
-        let half = if creative { 170.0 } else { 132.0 };
+        let half = if creative { 197.0 } else { 132.0 };
         let panel = Rect { x: (self.width / 2.0 - half * u).round(), y: top, w: 2.0 * half * u, h: tall * u };
         self.window(panel);
         self.frame.panel = Some(panel);
@@ -154,16 +154,16 @@ impl Canvas {
         let mut hovered = None;
         let hotbar_y = if creative {
             let (side, gap) = (24.0 * u, 3.0 * u);
-            let left = ((self.width - 12.0 * side - 11.0 * gap) / 2.0).round();
+            let left = ((self.width - 14.0 * side - 13.0 * gap) / 2.0).round();
             for (i, &block) in Block::ITEMS.iter().enumerate() {
-                let r = Rect { x: left + (i % 12) as f32 * (side + gap), y: row_y(i / 12), w: side, h: side };
+                let r = Rect { x: left + (i % 14) as f32 * (side + gap), y: row_y(i / 14), w: side, h: side };
                 self.slot(r, Some((block, None)), false);
                 self.frame.buttons.push((r, Action::Take(block)));
                 if r.contains(self.mouse) {
                     hovered = Some(block);
                 }
             }
-            row_y(Block::ITEMS.len().div_ceil(12)) + 6.0 * u
+            row_y(Block::ITEMS.len().div_ceil(14)) + 6.0 * u
         } else {
             for row in 0..3 {
                 self.slot_row(row_y(row), HOTBAR * (row + 1), inventory, true, lifted);

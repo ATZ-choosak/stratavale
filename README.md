@@ -33,11 +33,11 @@ where every key can be changed. A volume of 0 turns that sound off.
 | W A S D | Move |
 | Q | Drop one of the held item |
 | Space | Jump / swim up / fly up |
-| Left Shift | Fly down |
+| Left Shift | Creep (quiet and slow), fly down |
 | Left Ctrl | Sprint |
 | F, or Space twice | Toggle flying (creative only) |
 | Left mouse | Break block (hold in survival), hit an animal |
-| Right mouse | Place block, fill or empty a bucket |
+| Right mouse | Place block, fill or empty a bucket, draw a bow, fire a musket |
 | Middle mouse | Pick the block you look at (creative) |
 | 1-9, mouse wheel | Choose a hotbar slot |
 | E | Inventory (creative) or backpack (survival); drag items to move them |
@@ -76,8 +76,9 @@ You can switch mode from the pause menu.
 
 - Grass tufts and flowers grow on grassland. Leaves are see-through, and
   leaves and plants move in the wind, more strongly in rain and storms.
-- Pigs and cows live on grass, fish in water, and bears on snow. A bear is
-  calm until you hit it, then it bites back (survival only).
+- Pigs, cows and deer live on grass, rabbits on grass and snow, fish in water,
+  and bears on snow. A bear is calm until you hit it, then it bites back
+  (survival only).
 - In survival, gauges in the lower left show health, food and, under water, breath.
 
 ## Crafting
@@ -105,6 +106,23 @@ Axes chop wood faster. One lump of coal heats eight smelts.
 
 In survival a checklist leads through the first steps (turn it off under
 Settings), and achievements are listed in the pause menu.
+
+## Hunting
+
+Deer and rabbits run from anyone they hear: sprinting carries furthest, walking
+less, and creeping (Left Shift) or standing still lets you get close.
+
+- **Bow:** 3 sticks and 2 rope (rope is 3 tall grass, by hand). Hold right mouse
+  to draw and let go to shoot. Arrows drop over distance. Those that miss can be
+  picked up again, and about half of those that hit.
+- **Musket:** 5 iron ingots and 3 planks at an anvil. Right click fires, then it
+  takes a few seconds to load while you hold it. A ball fells a bear at close
+  range but weakens with distance. The bang sends every animal running and keeps
+  them away from there for a while.
+- **Powder and shot:** saltpetre ore (deeper caves, copper pick) and coal make
+  gunpowder; gunpowder and a copper ingot make musket balls.
+- **Hides:** deer, cows and bears leave them. Four and a rope make a fur coat,
+  warmer than the cotton one.
 
 ## Speed
 
@@ -202,7 +220,7 @@ cargo run --release -- --sounds sounds-preview
 
 ## Not yet included
 
-Weapons, vehicles, villages, chests, beds, tool wear,
+Vehicles, villages, chests, beds, tool wear,
 multiplayer and wall torches. Animals and dropped items are not
 saved.
 

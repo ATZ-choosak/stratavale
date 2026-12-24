@@ -24,6 +24,8 @@ pub enum GameEvent {
     },
     /// Lived to see the spring after a winter.
     WinterOver,
+    /// An unhurt bear felled by one musket ball.
+    CleanShot,
 }
 
 pub struct Goal {
@@ -89,7 +91,7 @@ const fn achievement(name: &'static str, text: &'static str, met: fn(GameEvent) 
 }
 
 /// Numbered in saved worlds, so new ones go at the end.
-pub const ACHIEVEMENTS: [Achievement; 12] = [
+pub const ACHIEVEMENTS: [Achievement; 13] = [
     achievement("First night", "Live to see the morning", |e| e == GameEvent::Survived),
     achievement("A roof of my own", "Be under a roof at night", |e| e == GameEvent::Sheltered),
     achievement("Toolmaker", "Make your first tool", |e| matches!(e, GameEvent::Crafted(b) if b.tool().is_some())),
@@ -111,6 +113,7 @@ pub const ACHIEVEMENTS: [Achievement; 12] = [
     achievement("First harvest", "Take in a ripe crop", |e| matches!(e, GameEvent::Harvested { .. })),
     achievement("Green fingers", "Harvest in the snow season", |e| e == GameEvent::Harvested { winter: true }),
     achievement("Summer again", "Live through the snow season", |e| e == GameEvent::WinterOver),
+    achievement("One shot", "Fell a bear with a single ball", |e| e == GameEvent::CleanShot),
 ];
 
 /// Seconds a new achievement stays on screen.

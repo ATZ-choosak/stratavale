@@ -65,6 +65,14 @@ impl Session {
         if done {
             self.cues.push((Cue::Pickup, None));
             self.notice(GameEvent::Crafted(recipe.out));
+            let lesson = match recipe.out {
+                Block::Bow => Some("Hold right mouse to draw, let go to shoot"),
+                Block::Musket => Some("Right click fires, then it reloads. The bang scatters game"),
+                _ => None,
+            };
+            if let Some(lesson) = lesson {
+                self.note = Some((lesson.to_string(), NOTE_SHOWN * 2.0));
+            }
         }
     }
 }

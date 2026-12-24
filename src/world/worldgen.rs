@@ -259,6 +259,7 @@ impl WorldGen {
             12..19 if y < 52 => Block::IronOre,
             19..22 if y < 26 => Block::Lumen,
             22..34 if y < 80 => Block::CopperOre,
+            34..40 if y < 52 => Block::NiterOre,
             _ => return None,
         };
         (!hash(self.seed ^ 0xF00D, x, y, z).is_multiple_of(3)).then_some(ore)
@@ -501,7 +502,15 @@ mod tests {
         let ratio = carved as f64 / underground as f64;
         println!("cave ratio {ratio:.3}");
         assert!((0.02..0.3).contains(&ratio), "cave ratio {ratio}");
-        for b in [Block::Stone, Block::Slate, Block::CoalOre, Block::CopperOre, Block::IronOre, Block::Lumen] {
+        for b in [
+            Block::Stone,
+            Block::Slate,
+            Block::CoalOre,
+            Block::CopperOre,
+            Block::IronOre,
+            Block::Lumen,
+            Block::NiterOre,
+        ] {
             assert!(seen.contains(&(b as u8)), "missing {b:?}");
         }
     }

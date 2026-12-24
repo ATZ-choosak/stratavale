@@ -9,6 +9,8 @@ use crate::graphics::texture;
 use crate::noise;
 use crate::world::block::{Block, Tool};
 
+mod weapons;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]
 pub struct FxVertex {
@@ -93,6 +95,22 @@ impl Debris {
                 life: 0.4 + 0.5 * r(4),
                 color,
                 size: 0.04 + 0.05 * r(5),
+            });
+        }
+    }
+
+    /// The puff of a musket fired from `at` toward `along`.
+    pub fn smoke(&mut self, at: Vec3, along: Vec3) {
+        for i in 0..28 {
+            let r = |k: i32| (noise::hash(i as u64, k, 71, 5) % 1000) as f32 / 1000.0 - 0.5;
+            let spread = Vec3::new(r(1), r(2), r(3));
+            let grey = (190.0 + 80.0 * r(4)) as u8;
+            self.chips.push(Chip {
+                position: at + spread * 0.15,
+                velocity: along * (2.0 + 6.0 * (r(5) + 0.5)) + spread * 2.0 + Vec3::Y * 2.0,
+                life: 0.35 + 0.3 * (r(6) + 0.5),
+                color: [grey; 3],
+                size: 0.03 + 0.03 * (r(7) + 0.5),
             });
         }
     }
@@ -245,6 +263,14 @@ pub struct Pose {
     pub stroke: f32,
     /// Progress through a mouthful; 0 when not eating.
     pub eating: f32,
+    /// How far a bow is drawn and the snap of its string just loosed; the jolt
+    /// of a musket just fired and how far loading has got, 1 when ready.
+    pub aim: f32,
+    pub recoil: f32,
+    pub kick: f32,
+    pub reload: f32,
+    /// There is an arrow to put on the string.
+    pub nocked: bool,
 }
 
 /// The value along a path of (time, value) points, easing between them.
@@ -334,6 +360,17 @@ pub fn hand(out: &mut Vec<FxVertex>, pose: &Pose, light: Vec3) {
     let lowered = (1.0 - pose.equip) * (1.0 - pose.equip);
     let rest = v(0.5 + pose.bob.0 * 0.8, -0.44 - pose.bob.1 * 0.7 + breathe + trail - 0.5 * lowered, -0.86);
 
+    if let Some(weapon @ (Block::Bow | Block::Musket)) = pose.held {
+        // Both arms work these: they follow the bob, and sink to swim.
+        let carried = shift * 0.6 + rest - v(0.5, -0.44, -0.86) - v(0.0, 0.3 * pose.swim, 0.0);
+        if weapon == Block::Bow {
+            weapons::bow_view(out, pose, carried, light);
+        } else {
+            weapons::musket_view(out, pose, carried, light);
+        }
+        return;
+    }
+
     // Breaststroke: both hands reach forward, sweep apart and come back under.
     let (sin, cos) = pose.stroke.sin_cos();
     let sweep = pose.swim * (1.0 - cos) * 0.5;
@@ -400,6 +437,10 @@ fn tool_model(out: &mut Vec<FxVertex>, at: Mat4, light: Vec3, block: Block) {
         return;
     }
     let Some((tool, _)) = block.tool() else { return };
+    if matches!(tool, Tool::Bow | Tool::Gun) {
+        weapons::carried(out, at, light, block);
+        return;
+    }
     if tool == Tool::Can {
         // A tin can carried by the handle over its top.
         part([0.0, 0.02, 0.0], [0.11, 0.016, 0.02], 0.0, WRAP);
@@ -444,6 +485,7 @@ fn tool_model(out: &mut Vec<FxVertex>, at: Mat4, light: Vec3, block: Block) {
             part([0.154, 0.305, 0.0], [0.01, 0.016, 0.077], 0.18, edge);
         }
         Tool::Can => {}
+        Tool::Bow | Tool::Gun => {}
     }
 }
 
@@ -601,6 +643,17 @@ pub fn held_item(out: &mut Vec<FxVertex>, at: Mat4, half: f32, light: Vec3, bloc
         flat_card(out, at, half * 2.6 / texture::PLANT_CELLS as f32, -1.3, light, block);
     } else {
         textured_cube(out, at, half, light, block);
+    }
+}
+
+/// An arrow in flight, its point leading.
+pub fn arrow(out: &mut Vec<FxVertex>, position: Vec3, velocity: Vec3, light: Vec3) {
+    let along = velocity.normalize_or(Vec3::X);
+    let at = Mat4::from_translation(position) * Mat4::from_quat(Quat::from_rotation_arc(Vec3::X, along));
+    box_at(out, at, [0.0, 0.0, 0.0], [0.3, 0.012, 0.012], light, [162, 122, 78]);
+    box_at(out, at, [0.34, 0.0, 0.0], [0.045, 0.028, 0.028], light, [164, 166, 174]);
+    for (y, z) in [(0.045, 0.006), (0.006, 0.045)] {
+        box_at(out, at, [-0.26, 0.0, 0.0], [0.07, y, z], light, [228, 226, 214]);
     }
 }
 

@@ -82,7 +82,15 @@ fn stage(world: &mut World, session: &mut Session) {
     for _ in 0..60 {
         session.fluids.tick(1.0, world);
     }
-    for (kind, dx, dz) in [(Kind::Pig, 5, -1), (Kind::Cow, 7, 2), (Kind::Bear, 6, 5), (Kind::Fish, 9, -5)] {
+    let animals = [
+        (Kind::Pig, 5, -1),
+        (Kind::Cow, 7, 2),
+        (Kind::Bear, 6, 5),
+        (Kind::Fish, 9, -5),
+        (Kind::Deer, 4, 2),
+        (Kind::Rabbit, 3, -2),
+    ];
+    for (kind, dx, dz) in animals {
         let mut mob = Mob::new(kind, at(dx, 1, dz).as_vec3() + Vec3::new(0.5, 0.0, 0.5));
         mob.yaw = 2.4;
         session.mobs.list.push(mob);

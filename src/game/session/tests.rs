@@ -375,3 +375,84 @@ fn snow_chills_and_desert_noon_bakes() {
         }
     }
 }
+
+/// A player at the floor's edge looking level along +x, holding `weapon`.
+fn armed(weapon: Block, ammunition: Block) -> (Session, Flat) {
+    let (mut s, world) = standing(Mode::Survival);
+    s.player.pitch = 0.0;
+    s.inventory.slots[0] = Some(Stack { block: weapon, count: 1 });
+    s.inventory.slots[1] = Some(Stack { block: ammunition, count: 2 });
+    s.inventory.selected = 0;
+    // No strays wandering into the line of fire.
+    s.mobs = mobs::Mobs::default();
+    (s, world)
+}
+
+/// Puts one unmoving animal `away` blocks ahead, with no others about.
+fn quarry(s: &mut Session, kind: mobs::Kind, away: f32) {
+    s.mobs.list.clear();
+    s.mobs.list.push(mobs::Mob::new(kind, Vec3::new(0.5 + away, 80.0, 0.5)));
+}
+
+#[test]
+fn a_bow_looses_on_release_and_the_arrow_can_be_picked_up() {
+    let (mut s, mut world) = armed(Block::Bow, Block::Arrow);
+    hold(&mut s, &mut world, PLACE, 1.0);
+    assert!(s.arrows.is_empty() && s.draw == DRAW_SECONDS, "drawn and held");
+    hold(&mut s, &mut world, Buttons::default(), 1.0 / 60.0);
+    assert_eq!((s.inventory.count(Block::Arrow), s.arrows.len()), (1, 1));
+    hold(&mut s, &mut world, Buttons::default(), 3.0);
+    assert!(s.arrows.is_empty());
+    let lying = s.drops.list.iter().find(|d| d.block == Block::Arrow).expect("the arrow lies where it fell");
+    assert!(lying.position.x > 8.0 && lying.position.x < 40.0, "{}", lying.position);
+
+    // A tap is not enough to shoot, and an empty quiver cannot draw.
+    hold(&mut s, &mut world, PLACE, 0.1);
+    hold(&mut s, &mut world, Buttons::default(), 0.1);
+    assert_eq!(s.inventory.count(Block::Arrow), 1);
+    s.inventory.remove(Block::Arrow, 1);
+    hold(&mut s, &mut world, PLACE, 0.5);
+    assert_eq!(s.draw, 0.0);
+    assert!(s.note.is_some());
+}
+
+#[test]
+fn an_arrow_wounds_the_animal_it_meets() {
+    let (mut s, mut world) = armed(Block::Bow, Block::Arrow);
+    hold(&mut s, &mut world, PLACE, 1.0);
+    quarry(&mut s, mobs::Kind::Deer, 6.0);
+    s.player.pitch = -0.12;
+    hold(&mut s, &mut world, Buttons::default(), 0.5);
+    assert!(s.mobs.list.iter().any(|m| m.health < 12.0), "the deer was hit");
+    assert!(s.cues.iter().any(|c| c.0 == Cue::Hit));
+}
+
+#[test]
+fn a_musket_fells_a_near_bear_at_once_but_must_be_reloaded() {
+    let (mut s, mut world) = armed(Block::Musket, Block::Bullet);
+    quarry(&mut s, mobs::Kind::Bear, 5.0);
+    s.player.pitch = -0.1;
+    hold(&mut s, &mut world, PLACE, 1.0 / 60.0);
+    assert!(s.mobs.list[0].dying.is_some(), "one ball is enough close up");
+    assert_eq!(s.inventory.count(Block::Bullet), 1);
+    assert!(s.progress.has(12), "One shot is earned");
+    assert_eq!(s.smoke.len(), 1);
+
+    // Still loading: another click does nothing.
+    hold(&mut s, &mut world, Buttons::default(), 1.0);
+    hold(&mut s, &mut world, PLACE, 1.0 / 60.0);
+    assert_eq!(s.inventory.count(Block::Bullet), 1);
+    hold(&mut s, &mut world, Buttons::default(), RELOAD_SECONDS);
+    hold(&mut s, &mut world, PLACE, 1.0 / 60.0);
+    assert_eq!(s.inventory.count(Block::Bullet), 0);
+}
+
+#[test]
+fn a_far_bear_survives_one_ball() {
+    let (mut s, mut world) = armed(Block::Musket, Block::Bullet);
+    quarry(&mut s, mobs::Kind::Bear, 40.0);
+    s.player.pitch = -0.02;
+    hold(&mut s, &mut world, PLACE, 1.0 / 60.0);
+    let bear = &s.mobs.list[0];
+    assert!(bear.health < 30.0 && bear.dying.is_none(), "{}", bear.health);
+}

@@ -45,10 +45,12 @@ pub enum Category {
     Tools,
     Food,
     Stations,
+    Hunting,
 }
 
 impl Category {
-    pub const ALL: [Category; 4] = [Category::Basics, Category::Tools, Category::Food, Category::Stations];
+    pub const ALL: [Category; 5] =
+        [Category::Basics, Category::Tools, Category::Food, Category::Stations, Category::Hunting];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -56,6 +58,7 @@ impl Category {
             Category::Tools => "Tools",
             Category::Food => "Food",
             Category::Stations => "Stations",
+            Category::Hunting => "Hunting",
         }
     }
 }
@@ -78,7 +81,7 @@ const fn recipe(
     Recipe { out, count, needs, station, category }
 }
 
-pub const RECIPES: [Recipe; 26] = {
+pub const RECIPES: [Recipe; 35] = {
     use Block::*;
     use Category::*;
     use Station as S;
@@ -112,6 +115,16 @@ pub const RECIPES: [Recipe; 26] = {
         recipe(Compost, 2, &[(Leaves, 3)], S::Workbench, Basics),
         recipe(Compost, 2, &[(PineLeaves, 3)], S::Workbench, Basics),
         recipe(FishMeal, 2, &[(RawFish, 1), (Compost, 1)], S::Workbench, Basics),
+        // Added in 2.0.
+        recipe(Rope, 1, &[(TallGrass, 3)], S::Hand, Hunting),
+        recipe(Bow, 1, &[(Stick, 3), (Rope, 2)], S::Workbench, Hunting),
+        recipe(Arrow, 4, &[(Stone, 1), (Stick, 1)], S::Workbench, Hunting),
+        recipe(Gunpowder, 4, &[(CoalOre, 1), (NiterOre, 2)], S::Workbench, Hunting),
+        recipe(Bullet, 4, &[(CopperIngot, 1), (Gunpowder, 1)], S::Workbench, Hunting),
+        recipe(Musket, 1, &[(IronIngot, 5), (Planks, 3)], S::Anvil, Hunting),
+        recipe(FurCoat, 1, &[(Hide, 4), (Rope, 1)], S::Workbench, Hunting),
+        recipe(SmokedMeat, 1, &[(Venison, 1)], S::Furnace, Food),
+        recipe(SmokedMeat, 1, &[(RabbitMeat, 1)], S::Furnace, Food),
     ]
 };
 
@@ -123,7 +136,8 @@ impl Recipe {
             Block::Torch => 2.0,
             Block::Workbench | Block::Glass | Block::BakedPotato => 3.0,
             Block::CopperIngot | Block::IronIngot => 4.0,
-            Block::Anvil => 7.0,
+            Block::Rope | Block::Arrow => 2.0,
+            Block::Anvil | Block::Musket => 7.0,
             _ => 5.0,
         }
     }
@@ -144,6 +158,10 @@ pub fn where_found(block: Block) -> &'static str {
         Block::IronOre => "Deeper caves. Needs a copper pick",
         Block::Sand => "Deserts and shores",
         Block::Porkchop | Block::Beef | Block::BearMeat | Block::RawFish => "Hunt animals",
+        Block::Venison | Block::RabbitMeat => "Hunt deer and rabbits",
+        Block::Hide => "Hunt deer, cows and bears",
+        Block::TallGrass => "Break tall grass",
+        Block::NiterOre => "Deeper caves. Needs a copper pick",
         Block::Cotton | Block::Potato => "Grow it. Seed hides in tall grass",
         Block::Leaves | Block::PineLeaves => "Cut from trees",
         _ => "Craft it",
@@ -246,12 +264,14 @@ mod tests {
     fn everything_can_be_reached_from_bare_hands() {
         // Dug by hand, hunted or grown.
         use Block::{BearMeat, Beef, Cotton, Porkchop, Potato, RawFish, Sand, Wood};
+        use Block::{Hide, RabbitMeat, TallGrass, Venison};
         let mut have =
             vec![Wood, Sand, Porkchop, Beef, BearMeat, RawFish, Cotton, Potato, Block::Leaves, Block::PineLeaves];
+        have.extend([Hide, RabbitMeat, TallGrass, Venison]);
         let mut stations = vec![Station::Hand];
         let mut pick = 0;
         for _ in 0..RECIPES.len() {
-            for found in [Block::Stone, Block::CoalOre, Block::CopperOre, Block::IronOre] {
+            for found in [Block::Stone, Block::CoalOre, Block::CopperOre, Block::IronOre, Block::NiterOre] {
                 if found.required_pick() <= pick && !have.contains(&found) {
                     have.push(found);
                 }

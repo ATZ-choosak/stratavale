@@ -49,6 +49,9 @@ impl App {
         for (cell, block) in self.session.broken.drain(..) {
             self.debris.burst(cell, block);
         }
+        for (at, along) in self.session.smoke.drain(..) {
+            self.debris.smoke(at, along);
+        }
         for (kind, at) in self.session.mobs.died.drain(..) {
             self.debris.burst_color(at.floor().as_ivec3(), kind.color());
         }

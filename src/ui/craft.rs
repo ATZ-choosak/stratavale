@@ -63,7 +63,7 @@ impl Canvas {
         self.centered(top + 9.0 * u, u, "FIELD MANUAL", WHITE);
 
         for (i, category) in Category::ALL.into_iter().enumerate() {
-            let r = Rect { x: left + (10.0 + i as f32 * 66.0) * u, y: top + 22.0 * u, w: 62.0 * u, h: 16.0 * u };
+            let r = Rect { x: left + (10.0 + i as f32 * 54.0) * u, y: top + 22.0 * u, w: 51.0 * u, h: 16.0 * u };
             self.button(r, category.name(), Action::CraftTab(category));
             if category == view.category {
                 self.rect(Rect { y: r.y + r.h, h: 2.0 * u, ..r }, ACCENT);
@@ -187,9 +187,9 @@ impl Canvas {
         for (i, achievement) in ACHIEVEMENTS.iter().enumerate() {
             let rows = ACHIEVEMENTS.len().div_ceil(2);
             let x = (self.width / 2.0 + if i < rows { -214.0 } else { 4.0 } * u).round();
-            let y = (44.0 + (i % rows) as f32 * 40.0) * u;
+            let y = (42.0 + (i % rows) as f32 * 37.0) * u;
             let got = progress.has(i);
-            self.plate(Rect { x, y, w: 210.0 * u, h: 34.0 * u }, PANEL, if got { ACCENT } else { EDGE });
+            self.plate(Rect { x, y, w: 210.0 * u, h: 33.0 * u }, PANEL, if got { ACCENT } else { EDGE });
             self.rect(
                 Rect { x: x + 6.0 * u, y: y + 11.0 * u, w: 12.0 * u, h: 12.0 * u },
                 if got { ACCENT } else { SLOT },

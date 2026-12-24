@@ -209,6 +209,81 @@ pub fn mob(out: &mut Vec<FxVertex>, mob: &Mob, light: Vec3, time: f32, far: bool
                 b.leg(body, [x, 0.53, z], angle, [0.29, 0.53, 0.27], shadow, fur);
             }
         }
+        Kind::Deer => {
+            let tan = [166, 118, 76];
+            let pale = [226, 206, 176];
+            let dark = [92, 62, 42];
+            let hide = move |p: Vec3| {
+                if p.y < -0.13 {
+                    pale
+                } else if cell_noise(p, 11.0, 12) < 0.18 {
+                    [150, 104, 68]
+                } else {
+                    tan
+                }
+            };
+            b.part(body, [-0.04, 0.82, 0.0], [0.8, 0.4, 0.42], hide);
+            // The white patch it shows as it runs.
+            b.plain(body, [-0.45, 0.86, 0.0], [0.04, 0.24, 0.3], WHITE);
+            b.plain(body, [-0.48, 0.97, 0.0], [0.08, 0.14, 0.08], tan);
+            let neck = body * Mat4::from_translation(Vec3::new(0.32, 0.92, 0.0)) * Mat4::from_rotation_z(-0.5);
+            b.part(neck, [0.0, 0.2, 0.0], [0.2, 0.44, 0.22], hide);
+            let head = head_at(0.52, 1.28);
+            b.part(head, [0.08, 0.02, 0.0], [0.3, 0.24, 0.26], |_| tan);
+            b.plain(head, [0.27, -0.03, 0.0], [0.14, 0.13, 0.16], pale);
+            b.plain(head, [0.345, 0.0, 0.0], [0.02, 0.06, 0.09], EYE);
+            for side in [-1.0, 1.0] {
+                b.eye(head, 0.232, 0.06, side * 0.08);
+                let ear = head
+                    * Mat4::from_translation(Vec3::new(0.0, 0.15, side * 0.14))
+                    * Mat4::from_rotation_x(side * 0.7);
+                b.plain(ear, [0.0, 0.07, 0.0], [0.06, 0.16, 0.09], tan);
+                // Antlers: a beam with two tines.
+                let antler = head
+                    * Mat4::from_translation(Vec3::new(0.02, 0.14, side * 0.07))
+                    * Mat4::from_rotation_x(side * 0.3);
+                b.plain(antler, [0.0, 0.16, 0.0], [0.04, 0.34, 0.04], dark);
+                b.plain(antler, [0.07, 0.18, 0.0], [0.13, 0.035, 0.035], dark);
+                b.plain(antler, [-0.05, 0.3, 0.0], [0.09, 0.035, 0.035], dark);
+            }
+            for (x, z, angle) in legs(0.3, 0.14) {
+                b.leg(body, [x, 0.66, z], angle, [0.1, 0.66, 0.1], tan, dark);
+            }
+        }
+        Kind::Rabbit => {
+            let fur = [176, 160, 140];
+            let pale = [232, 226, 214];
+            let coat = move |p: Vec3| {
+                if p.y < -0.06 {
+                    pale
+                } else if cell_noise(p, 18.0, 13) < 0.25 {
+                    [152, 136, 118]
+                } else {
+                    fur
+                }
+            };
+            // It goes in hops.
+            let hop = base * Mat4::from_translation(Vec3::Y * (mob.walk.sin().abs() * 0.14 * mob.gait + breath));
+            b.part(hop, [-0.04, 0.17, 0.0], [0.3, 0.2, 0.22], coat);
+            b.plain(hop, [-0.22, 0.22, 0.0], [0.09, 0.09, 0.09], WHITE);
+            let head = hop
+                * Mat4::from_translation(Vec3::new(0.13, 0.27, 0.0))
+                * Mat4::from_rotation_y(mob.head_yaw)
+                * Mat4::from_rotation_z(mob.head_pitch * 0.5);
+            b.part(head, [0.05, 0.02, 0.0], [0.17, 0.16, 0.17], coat);
+            b.plain(head, [0.14, -0.005, 0.0], [0.015, 0.03, 0.045], [180, 104, 110]);
+            for side in [-1.0, 1.0] {
+                b.eye(head, 0.137, 0.05, side * 0.05);
+                let ear = head
+                    * Mat4::from_translation(Vec3::new(0.01, 0.09, side * 0.045))
+                    * Mat4::from_rotation_x(side * 0.18)
+                    * Mat4::from_rotation_z(0.25);
+                b.plain(ear, [0.0, 0.09, 0.0], [0.035, 0.2, 0.055], fur);
+                b.plain(ear, [0.019, 0.09, 0.0], [0.006, 0.15, 0.028], [214, 160, 160]);
+                b.plain(hop, [-0.1, 0.035, side * 0.1], [0.18, 0.07, 0.07], fur);
+                b.plain(hop, [0.1, 0.05, side * 0.07], [0.06, 0.1, 0.05], pale);
+            }
+        }
         Kind::Fish => {
             let orange = [240, 138, 58];
             let scales = move |p: Vec3| {
@@ -340,7 +415,7 @@ mod tests {
 
     #[test]
     fn every_model_builds_above_its_feet() {
-        for kind in [Kind::Pig, Kind::Cow, Kind::Fish, Kind::Bear] {
+        for kind in Kind::ALL {
             let mut out = Vec::new();
             mob(&mut out, &Mob::new(kind, Vec3::new(3.0, 20.0, 3.0)), Vec3::ONE, 0.0, false);
             assert!(!out.is_empty() && out.iter().all(|v| v.position[1] > 19.9), "{kind:?}");

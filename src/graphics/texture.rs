@@ -474,6 +474,7 @@ fn gear(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
             }
         }
         Tool::Can => return can(px, py).map(|light| scale(head, light)),
+        Tool::Bow | Tool::Gun => return weapon_icon(block, px, py),
         Tool::Axe => {
             // A blade on one side, widening outward.
             if (8..=13).contains(&px) && py.abs_diff(11) <= 1 + (px - 8) / 2 {
@@ -485,6 +486,64 @@ fn gear(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
         }
     }
     handle.filter(|_| py <= 13)
+}
+
+/// The bow and musket, drawn by hand: rows from the top.
+fn weapon_icon(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
+    const MUSKET: [&str; 16] = [
+        "..............s.",
+        ".............mM.",
+        "............mMw.",
+        "...........bbw..",
+        "..........mMw...",
+        ".........mMw....",
+        "........bbw.....",
+        ".....k.mMw......",
+        ".....kkMw.......",
+        ".....mmmw.......",
+        "....wWbtt.......",
+        "...wWd.t........",
+        "..wWWd..........",
+        ".wWWd...........",
+        "bWWd............",
+        ".bd.............",
+    ];
+    const BOW: [&str; 16] = [
+        "................",
+        ".........wwwwd..",
+        ".......wWWdddds.",
+        "......wWd....s..",
+        ".....wWd....s...",
+        "....wWd....s....",
+        "...wWd....s.....",
+        "..gbg....s......",
+        "..gGg...s.......",
+        ".wbg...s........",
+        ".wWd..s.........",
+        ".wd..s..........",
+        ".wd.s...........",
+        ".wds............",
+        "..s.............",
+        "................",
+    ];
+    let gun = block == Block::Musket;
+    let row = if gun { MUSKET[15 - py] } else { BOW[15 - py] };
+    Some(match row.as_bytes()[px] {
+        b'M' => [190, 196, 208],
+        b'm' => [100, 106, 122],
+        b'k' => [62, 64, 74],
+        b'W' => [170, 118, 70],
+        b'w' => [132, 88, 52],
+        b'd' => [88, 58, 36],
+        b'b' => [214, 172, 80],
+        b't' => [150, 122, 70],
+        b'g' => [70, 46, 34],
+        b'G' => [104, 70, 48],
+        // Brass bead on the gun, the string on the bow.
+        b's' if gun => [240, 204, 100],
+        b's' => [232, 224, 200],
+        _ => return None,
+    })
 }
 
 /// A watering can seen from the side: brightness, or None outside it.
@@ -530,6 +589,36 @@ fn goods(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
         Block::Coat => ((x.abs() < 3.5 && (-6.0..6.0).contains(&y)) || (x.abs() < 6.5 && (1.0..6.0).contains(&y)))
             .then(|| body(lit))?,
         Block::BakedPotato => round(0.0, 0.0, 6.0, 4.5).then(|| body(lit))?,
+        // A coil of cord.
+        Block::Rope => {
+            let ring = |dy: f32| round(0.0, dy, 6.0, 3.0) && !round(0.0, dy, 3.2, 1.2);
+            (ring(-2.0) || ring(1.0)).then(|| body(!(px + py).is_multiple_of(3)))?
+        }
+        Block::Gunpowder => (y < 1.0 && x.abs() < (2.0 - y) * 0.85 && y > -5.0).then(|| body(lit))?,
+        // Shaft, point and feathers.
+        Block::Arrow => {
+            if y > 3.0 {
+                return (x.abs() < (7.5 - y) * 0.6).then_some([164, 166, 174]);
+            }
+            if y < -3.0 && x.abs() < 3.0 && x.abs() + y < -3.0 {
+                return Some([228, 226, 214]);
+            }
+            (x.abs() < 0.9).then(|| body(lit))?
+        }
+        Block::Bullet => (round(-2.5, -2.0, 2.6, 2.6) || round(2.5, -1.0, 2.6, 2.6) || round(0.0, 2.5, 2.6, 2.6))
+            .then(|| body(lit))?,
+        // A skin stretched out, legs at the corners.
+        Block::Hide => {
+            let legs = x.abs() > 3.0 && y.abs() > 3.0 && x.abs() < 6.5 && y.abs() < 6.5;
+            (round(0.0, 0.0, 4.8, 6.0) || legs).then(|| body(lit))?
+        }
+        Block::FurCoat => {
+            let coat = (x.abs() < 3.5 && (-7.0..6.0).contains(&y)) || (x.abs() < 6.5 && (0.0..6.0).contains(&y));
+            if coat && y > 3.0 && x.abs() < 3.5 {
+                return Some([222, 206, 176]);
+            }
+            coat.then(|| body(lit))?
+        }
         _ => {
             let crop = block.planting()?;
             let stalk = x.abs() < 1.0 && (3.0..7.5).contains(&y);

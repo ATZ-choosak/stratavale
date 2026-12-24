@@ -28,13 +28,17 @@ pub enum Sound {
     Eat,
     /// Something burning up in lava.
     Fizz,
+    Bow,
+    Gun,
+    Deer,
+    Rabbit,
     /// Loops.
     Rain,
     Wind,
 }
 
 impl Sound {
-    pub const ALL: [Sound; 23] = [
+    pub const ALL: [Sound; 27] = [
         Sound::Stone,
         Sound::Dirt,
         Sound::Grass,
@@ -56,6 +60,10 @@ impl Sound {
         Sound::Fish,
         Sound::Eat,
         Sound::Fizz,
+        Sound::Bow,
+        Sound::Gun,
+        Sound::Deer,
+        Sound::Rabbit,
         Sound::Rain,
         Sound::Wind,
     ];
@@ -255,6 +263,26 @@ pub fn make(sound: Sound, rate: f32) -> Vec<f32> {
         Sound::Fish => level(drops(rate, 17, 5, 0.25), 0.3),
         Sound::Eat => level(crunch(rate, 21, 5, 0.14, 300.0, 2400.0), 0.45),
         Sound::Fizz => level(band(0.6, rate, 22, 1500.0, 8000.0, |t| hit(t, 0.005, 6.0)), 0.4),
+        Sound::Bow => {
+            // The string slaps and hums.
+            let mut s = tone(0.22, rate, 4, |t| 170.0 - t * 90.0, |t| hit(t, 0.002, 22.0));
+            mix(&mut s, &band(0.06, rate, 23, 900.0, 4000.0, |t| hit(t, 0.001, 70.0)), 1.0, 0);
+            level(s, 0.55)
+        }
+        Sound::Gun => {
+            // A hard crack over a low boom that rolls away.
+            let mut s = band(0.25, rate, 24, 300.0, 6000.0, |t| hit(t, 0.001, 22.0));
+            let boom = level(band(1.2, rate, 25, 30.0, 260.0, |t| hit(t, 0.004, 5.0) * (1.0 - t / 1.2)), 1.0);
+            mix(&mut s, &boom, 0.8, 0);
+            level(s, 0.95)
+        }
+        // A short snorting bark.
+        Sound::Deer => {
+            let mut s = tone(0.22, rate, 6, |t| 310.0 - t * 520.0, |t| swell(t, 0.22).powf(0.5));
+            mix(&mut s, &band(0.22, rate, 26, 400.0, 1800.0, |t| swell(t, 0.22)), 1.4, 0);
+            level(s, 0.45)
+        }
+        Sound::Rabbit => level(tone(0.09, rate, 2, |t| 900.0 + t * 2600.0, |t| swell(t, 0.09)), 0.25),
         Sound::Rain => {
             let mut s = band(3.3, rate, 18, 500.0, 6000.0, |_| 1.0);
             mix(&mut s, &drops(rate, 19, 260, 3.3), 0.25, 0);

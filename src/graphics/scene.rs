@@ -3,7 +3,7 @@
 use glam::{IVec3, Vec3};
 
 use crate::game::sky::{Environment, SkyState, Weather};
-use crate::game::{Mode, Session};
+use crate::game::{DRAW_SECONDS, Mode, RELOAD_SECONDS, Session};
 use crate::graphics::fx::{self, Debris, Fall, FxVertex};
 use crate::graphics::models;
 use crate::graphics::renderer::View;
@@ -215,7 +215,14 @@ pub fn compose(input: Inputs) -> Scene {
             light = light.max(Vec3::splat(0.75));
         }
         let bob = if settings.bobbing { session.head_bob() } else { (0.0, 0.0) };
+        // The jolt fills the first moment of a reload.
+        let since = RELOAD_SECONDS - session.reload;
         let pose = fx::Pose {
+            aim: session.draw / DRAW_SECONDS,
+            recoil: session.recoil,
+            kick: if session.reload > 0.0 { (1.0 - since / 0.25).max(0.0) } else { 0.0 },
+            reload: (since / RELOAD_SECONDS).min(1.0),
+            nocked: session.mode != Mode::Survival || session.inventory.count(Block::Arrow) > 0,
             held: session.inventory.selected_block(),
             swing: session.swing,
             placing: session.placing,
@@ -240,6 +247,12 @@ pub fn compose(input: Inputs) -> Scene {
         models::mob(&mut entities, mob, light, time, far);
     }
 
+    for arrow in &session.arrows {
+        // Not while it is still at the eye.
+        if arrow.age > 0.03 {
+            fx::arrow(&mut entities, arrow.position, arrow.velocity, open_air.max(Vec3::splat(0.25)));
+        }
+    }
     for drop in &session.drops.list {
         fx::dropped(&mut entities, drop, open_air.max(Vec3::splat(0.25)));
     }

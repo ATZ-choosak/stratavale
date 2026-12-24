@@ -1,5 +1,5 @@
-//! Animals: pigs and cows on grass, fish in water and bears on snow. They
-//! wander near the player and are not saved.
+//! Animals: pigs, cows, deer and rabbits on grass, fish in water, and bears
+//! and rabbits on snow. They wander near the player and are not saved.
 
 use glam::{IVec3, Vec3};
 
@@ -22,6 +22,11 @@ const BEAR_BITE: f32 = 4.0;
 pub const DEATH_SECONDS: f32 = 1.4;
 /// Furthest a leg swings from upright, in radians.
 pub const LEG_SWING: f32 = 0.55;
+/// How far a gunshot is heard, how long animals keep running from it and how
+/// long none come back.
+const BANG_CARRIES: f32 = 48.0;
+const BANG_FLIGHT: f32 = 20.0;
+const BANG_QUIET: f32 = 90.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -29,10 +34,12 @@ pub enum Kind {
     Cow,
     Fish,
     Bear,
+    Deer,
+    Rabbit,
 }
 
 impl Kind {
-    const ALL: [Kind; 4] = [Kind::Pig, Kind::Cow, Kind::Fish, Kind::Bear];
+    pub const ALL: [Kind; 6] = [Kind::Pig, Kind::Cow, Kind::Fish, Kind::Bear, Kind::Deer, Kind::Rabbit];
 
     /// Half width and height of the collision box.
     pub fn size(self) -> (f32, f32) {
@@ -41,6 +48,8 @@ impl Kind {
             Kind::Cow => (0.45, 1.3),
             Kind::Fish => (0.22, 0.3),
             Kind::Bear => (0.6, 1.35),
+            Kind::Deer => (0.4, 1.3),
+            Kind::Rabbit => (0.22, 0.45),
         }
     }
 
@@ -50,14 +59,17 @@ impl Kind {
             Kind::Cow => 0.52,
             Kind::Bear => 0.5,
             Kind::Fish => 0.2,
+            Kind::Deer => 0.62,
+            Kind::Rabbit => 0.14,
         }
     }
 
     fn health(self) -> f32 {
         match self {
             Kind::Pig | Kind::Cow => 10.0,
-            Kind::Fish => 3.0,
+            Kind::Fish | Kind::Rabbit => 3.0,
             Kind::Bear => 30.0,
+            Kind::Deer => 12.0,
         }
     }
 
@@ -67,6 +79,35 @@ impl Kind {
             Kind::Cow => 1.2,
             Kind::Fish => 1.8,
             Kind::Bear => 1.6,
+            Kind::Deer => 1.6,
+            Kind::Rabbit => 1.5,
+        }
+    }
+
+    /// How many times faster it goes when running for its life.
+    fn bolt(self) -> f32 {
+        match self {
+            Kind::Deer => 3.6,
+            Kind::Rabbit => 3.4,
+            _ => 2.2,
+        }
+    }
+
+    /// How easily the player's movements scare it off; 0 for tame or bold ones.
+    fn wariness(self) -> f32 {
+        match self {
+            Kind::Deer => 1.0,
+            Kind::Rabbit => 0.7,
+            _ => 0.0,
+        }
+    }
+
+    /// The most hides one leaves; 0 for none.
+    pub fn hides(self) -> u32 {
+        match self {
+            Kind::Cow | Kind::Deer => 2,
+            Kind::Bear => 3,
+            _ => 0,
         }
     }
 
@@ -74,7 +115,8 @@ impl Kind {
         match self {
             Kind::Pig | Kind::Cow => 5,
             Kind::Fish => 10,
-            Kind::Bear => 3,
+            Kind::Bear | Kind::Deer => 3,
+            Kind::Rabbit => 4,
         }
     }
 
@@ -85,6 +127,8 @@ impl Kind {
             Kind::Cow => (Block::Beef, 3),
             Kind::Fish => (Block::RawFish, 1),
             Kind::Bear => (Block::BearMeat, 3),
+            Kind::Deer => (Block::Venison, 3),
+            Kind::Rabbit => (Block::RabbitMeat, 1),
         }
     }
 
@@ -95,6 +139,8 @@ impl Kind {
             Kind::Cow => [112, 76, 56],
             Kind::Fish => [240, 140, 60],
             Kind::Bear => [236, 238, 232],
+            Kind::Deer => [166, 118, 76],
+            Kind::Rabbit => [176, 160, 140],
         }
     }
 }
@@ -203,9 +249,15 @@ fn spot(kind: Kind, x: i32, z: i32, terrain: &impl Terrain) -> Option<Vec3> {
         let b = block(y);
         b != Block::Air && !b.needs_support()
     })?;
+    let grass = |also: Biome| {
+        block(ground) == Block::Grass && (matches!(biome, Biome::Plains | Biome::Forest) || biome == also)
+    };
+    let snow = block(ground) == Block::Snow && matches!(biome, Biome::Snowfield | Biome::Mountains);
     let fits = match kind {
-        Kind::Pig | Kind::Cow => block(ground) == Block::Grass && matches!(biome, Biome::Plains | Biome::Forest),
-        _ => block(ground) == Block::Snow && matches!(biome, Biome::Snowfield | Biome::Mountains),
+        Kind::Pig | Kind::Cow => grass(Biome::Plains),
+        Kind::Deer => grass(Biome::Mountains),
+        Kind::Rabbit => grass(Biome::Plains) || snow,
+        _ => snow,
     };
     let at = centre(ground + 1);
     (fits && !collides(kind, at, terrain)).then_some(at)
@@ -220,6 +272,10 @@ pub struct Mobs {
     pub loot: Vec<(Kind, Vec3)>,
     /// Animals that made a noise since last drained.
     pub calls: Vec<(Kind, Vec3)>,
+    /// How far the player's movements carry this moment, for the wary ones.
+    pub stir: f32,
+    /// Places a gunshot has emptied, with the time each stays so.
+    quiet: Vec<(Vec3, f32)>,
     spawn_wait: f32,
     rolls: u64,
 }
@@ -233,7 +289,7 @@ impl Mobs {
 
     fn spawn(&mut self, player: Vec3, terrain: &impl Terrain) {
         for _ in 0..12 {
-            let kind = Kind::ALL[(self.roll() * 4.0) as usize % 4];
+            let kind = Kind::ALL[(self.roll() * Kind::ALL.len() as f32) as usize % Kind::ALL.len()];
             if self.list.iter().filter(|m| m.kind == kind).count() >= kind.limit() {
                 continue;
             }
@@ -241,7 +297,8 @@ impl Mobs {
             let distance = SPAWN_NEAR + self.roll() * (SPAWN_FAR - SPAWN_NEAR);
             let x = (player.x + angle.cos() * distance).floor() as i32;
             let z = (player.z + angle.sin() * distance).floor() as i32;
-            if !terrain.loaded(IVec3::new(x, 0, z)) {
+            let near = |&(at, _): &(Vec3, f32)| (at.x - x as f32).hypot(at.z - z as f32) < BANG_CARRIES;
+            if !terrain.loaded(IVec3::new(x, 0, z)) || self.quiet.iter().any(near) {
                 continue;
             }
             if let Some(at) = spot(kind, x, z, terrain) {
@@ -255,6 +312,10 @@ impl Mobs {
 
     /// Moves every animal and returns the damage done to the player.
     pub fn update(&mut self, dt: f32, terrain: &impl Terrain, player: Vec3, survival: bool) -> f32 {
+        self.quiet.retain_mut(|(_, left)| {
+            *left -= dt;
+            *left > 0.0
+        });
         self.spawn_wait -= dt;
         if self.spawn_wait <= 0.0 {
             self.spawn_wait = 0.5;
@@ -306,17 +367,20 @@ impl Mobs {
                     mob.glance = (0.0, 0.0);
                 } else {
                     // Standing still: look about, or put the head down to graze.
-                    let graze = matches!(mob.kind, Kind::Pig | Kind::Cow) && look < 0.5;
+                    let graze = mob.kind != Kind::Bear && look < 0.5;
                     mob.glance = if graze { (0.0, -0.75) } else { ((turn - 0.5) * 1.4, (time - 0.5) * 0.4) };
                 }
             }
 
             let away = mob.position - player;
+            if away.length() < self.stir * mob.kind.wariness() {
+                mob.scared = mob.scared.max(2.5);
+            }
             let mut speed = if mob.moving { mob.kind.speed() } else { 0.0 };
             if mob.scared > 0.0 {
                 mob.heading = away.z.atan2(away.x);
                 mob.glance = (0.0, 0.0);
-                speed = mob.kind.speed() * 2.2;
+                speed = mob.kind.speed() * mob.kind.bolt();
             }
             if mob.angry > 0.0 && survival {
                 mob.heading = (-away.z).atan2(-away.x);
@@ -367,20 +431,47 @@ impl Mobs {
 
     /// Hits an animal from `from`: bears fight back, the others run.
     pub fn strike(&mut self, index: usize, from: Vec3) {
+        self.harm(index, from, BLOW, 1.0);
+    }
+
+    /// An arrow or ball arriving. True if it felled an unhurt animal at once.
+    pub fn shoot(&mut self, index: usize, from: Vec3, damage: f32) -> bool {
+        let whole = self.list[index].health >= self.list[index].kind.health();
+        self.harm(index, from, damage, 0.4) && whole
+    }
+
+    /// Wounds an animal and throws it back; true if that killed it.
+    fn harm(&mut self, index: usize, from: Vec3, damage: f32, shove: f32) -> bool {
         let mob = &mut self.list[index];
         if mob.dying.is_some() {
-            return;
+            return false;
         }
         self.calls.push((mob.kind, mob.position));
         if mob.kind == Kind::Bear {
             mob.angry = 10.0;
         } else {
-            mob.scared = 4.0;
+            mob.scared = mob.scared.max(4.0);
         }
         let push = (mob.position - from).with_y(0.0).normalize_or_zero();
-        mob.velocity = push * 5.0 + Vec3::Y * 4.0;
+        mob.velocity = (push * 5.0 + Vec3::Y * 4.0) * shove;
         mob.on_ground = false;
-        wound(mob, BLOW);
+        wound(mob, damage);
+        mob.dying.is_some()
+    }
+
+    /// Startles everything on land within `reach` of a noise for a while.
+    pub fn startle(&mut self, at: Vec3, reach: f32, seconds: f32) {
+        for mob in &mut self.list {
+            if mob.kind != Kind::Fish && mob.angry == 0.0 && mob.position.distance(at) < reach {
+                mob.scared = mob.scared.max(seconds);
+            }
+        }
+    }
+
+    /// A gunshot: game runs, and stays away from there for a while.
+    pub fn bang(&mut self, at: Vec3) {
+        self.startle(at, BANG_CARRIES, BANG_FLIGHT);
+        self.quiet.push((at, BANG_QUIET));
     }
 }
 
@@ -581,9 +672,12 @@ mod tests {
 
     #[test]
     fn each_animal_appears_where_it_belongs() {
-        for (biome, land) in [(Biome::Plains, [Kind::Pig, Kind::Cow]), (Biome::Snowfield, [Kind::Bear, Kind::Bear])] {
+        for (biome, land) in [
+            (Biome::Plains, &[Kind::Pig, Kind::Cow, Kind::Deer, Kind::Rabbit][..]),
+            (Biome::Snowfield, &[Kind::Bear, Kind::Rabbit][..]),
+        ] {
             let mobs = after(&Land(biome, HashMap::new()), 30);
-            for kind in land {
+            for &kind in land {
                 assert!(mobs.list.iter().any(|m| m.kind == kind), "{biome:?} has no {kind:?}");
             }
             for m in &mobs.list {
@@ -647,6 +741,28 @@ mod tests {
         }
         assert!(mobs.list.is_empty());
         assert_eq!(mobs.died[0].0, Kind::Bear);
+    }
+
+    #[test]
+    fn deer_hear_the_player_and_a_gunshot_clears_the_area() {
+        let terrain = Land(Biome::Plains, HashMap::new());
+        let player = Vec3::new(10.0, 60.0, 0.5);
+        let mut mobs = Mobs { spawn_wait: 1e9, ..Default::default() };
+        mobs.list.push(Mob::new(Kind::Deer, Vec3::new(18.0, 60.0, 0.5)));
+        mobs.list.push(Mob::new(Kind::Cow, Vec3::new(10.0, 60.0, 30.5)));
+        for (stir, runs) in [(3.0, false), (9.0, true)] {
+            mobs.stir = stir;
+            mobs.update(1.0 / 30.0, &terrain, player, true);
+            assert_eq!(mobs.list[0].scared > 0.0, runs, "stir {stir}");
+        }
+        mobs.bang(player);
+        assert!(mobs.list.iter().all(|m| m.scared >= BANG_FLIGHT - 0.1), "even the cow runs");
+        mobs.list.clear();
+        mobs.spawn_wait = 0.0;
+        for _ in 0..600 {
+            mobs.update(1.0 / 30.0, &terrain, player, true);
+        }
+        assert!(mobs.list.iter().all(|m| m.position.distance(player) > 30.0), "nothing comes near for a while");
     }
 
     #[test]
