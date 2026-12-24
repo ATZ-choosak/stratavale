@@ -20,20 +20,63 @@ pub fn vehicle(out: &mut Vec<FxVertex>, v: &Vehicle, rowed: bool, light: Vec3) {
     // Broken ones look weathered.
     let light = if v.health <= 0.0 { light * 0.55 } else { light };
     let loaded = v.loaded();
+    // Hulls and machines on water pitch and roll.
+    let at = at * Mat4::from_rotation_z(v.pitch) * Mat4::from_rotation_x(v.roll);
     match v.kind {
         Craft::Cart => model::draw(out, "vehicles/cart", light, |rig| cart(rig, at, v.travel / WHEEL, loaded)),
         Craft::Boat => {
-            let stroke = if rowed { v.travel * 2.4 } else { 0.0 };
-            model::draw(out, "vehicles/boat", light, |rig| boat(rig, at, stroke, loaded));
+            let rowing = if rowed { v.oars } else { [0.0; 2] };
+            let oars = Oars { pull: rowing, phase: v.stroke, backing: v.backing };
+            model::draw(out, "vehicles/boat", light, |rig| boat(rig, at, &oars, loaded));
         }
+        Craft::Motorboat => {
+            model::draw(out, "vehicles/motorboat", light, |rig| motorboat(rig, at, v.spin, loaded));
+        }
+        Craft::Built => built(out, at, v, light),
+    }
+}
+
+/// A machine, block by block: wheels roll, screws spin, engines shake.
+fn built(out: &mut Vec<FxVertex>, at: Mat4, v: &Vehicle, light: Vec3) {
+    for (i, part) in v.parts.iter().enumerate() {
+        let centre = at * Mat4::from_translation(part.at);
+        if !part.block.is_shaped() {
+            textured_cube(out, centre, 0.5, light, part.block);
+            continue;
+        }
+        let moved = match part.block {
+            Block::DriveWheel => Mat4::from_rotation_z(-v.travel / 0.48),
+            Block::Propeller => Mat4::from_rotation_x(v.spin),
+            Block::Engine => {
+                let shake = (v.spin * 3.0 + i as f32).sin() * 0.012 * v.revs;
+                Mat4::from_translation(Vec3::Y * shake)
+            }
+            _ => Mat4::IDENTITY,
+        };
+        let cell = centre * moved * Mat4::from_translation(Vec3::splat(-0.5));
+        model::draw_at(out, &block_model(part.block), cell, light);
     }
 }
 
 pub(super) fn sources() -> Vec<(String, Describe)> {
     let one = Mat4::IDENTITY;
     let cart: Describe = Box::new(move |rig| cart(rig, one, 0.0, true));
-    let boat: Describe = Box::new(move |rig| boat(rig, one, 0.0, true));
-    vec![("vehicles/cart".to_string(), cart), ("vehicles/boat".to_string(), boat)]
+    let still = Oars { pull: [0.0; 2], phase: 0.0, backing: 1.0 };
+    let boat: Describe = Box::new(move |rig| boat(rig, one, &still, true));
+    let motor: Describe = Box::new(move |rig| motorboat(rig, one, 0.0, true));
+    vec![
+        ("vehicles/cart".to_string(), cart),
+        ("vehicles/boat".to_string(), boat),
+        ("vehicles/motorboat".to_string(), motor),
+    ]
+}
+
+/// How the oars are being worked.
+#[derive(Clone, Copy)]
+struct Oars {
+    pull: [f32; 2],
+    phase: f32,
+    backing: f32,
 }
 
 fn cart(rig: &mut Rig, at: Mat4, roll: f32, loaded: bool) {
@@ -79,7 +122,38 @@ fn cart(rig: &mut Rig, at: Mat4, roll: f32, loaded: bool) {
     }
 }
 
-fn boat(rig: &mut Rig, at: Mat4, stroke: f32, loaded: bool) {
+fn boat(rig: &mut Rig, at: Mat4, oars: &Oars, loaded: bool) {
+    hull(rig, at, loaded);
+    // Blades sweep back through the water, then lift and swing forward.
+    for ((name, side), pull) in [("oar_left", -1.0), ("oar_right", 1.0)].into_iter().zip(oars.pull) {
+        let sweep = oars.phase.cos() * 0.6 * pull * oars.backing;
+        let dip = 0.07 + pull * (0.14 + oars.phase.sin() * 0.22);
+        let oar = at
+            * Mat4::from_translation(Vec3::new(-0.05, 0.52, side * 0.5))
+            * Mat4::from_rotation_y(side * sweep)
+            * Mat4::from_rotation_x(side * dip);
+        rig.joint(name, oar);
+        rig.boxed(oar, [0.0, 0.0, side * 0.3], [0.022, 0.022, 0.55], BEAM);
+        rig.boxed(oar, [0.0, -0.01, side * 0.98], [0.09, 0.014, 0.18], PLANK_LIGHT);
+    }
+}
+
+/// The same hull with an engine hung on its stern.
+fn motorboat(rig: &mut Rig, at: Mat4, spin: f32, loaded: bool) {
+    hull(rig, at, loaded);
+    rig.joint("motor", at);
+    rig.boxed(at, [-0.93, 0.56, 0.0], [0.13, 0.12, 0.13], IRON);
+    rig.boxed(at, [-0.93, 0.7, 0.0], [0.1, 0.025, 0.1], [196, 70, 52]);
+    rig.boxed(at, [-0.9, 0.25, 0.0], [0.035, 0.22, 0.03], IRON);
+    rig.boxed(at, [-0.74, 0.55, 0.14], [0.13, 0.018, 0.018], BEAM);
+    let hub = at * Mat4::from_translation(Vec3::new(-0.97, 0.05, 0.0)) * Mat4::from_rotation_x(spin);
+    rig.joint("screw", hub);
+    rig.boxed(hub, [0.0, 0.0, 0.0], [0.06, 0.035, 0.035], IRON);
+    rig.boxed(hub, [-0.03, 0.0, 0.0], [0.012, 0.15, 0.035], [196, 150, 80]);
+    rig.boxed(hub, [-0.03, 0.0, 0.0], [0.012, 0.035, 0.15], [196, 150, 80]);
+}
+
+fn hull(rig: &mut Rig, at: Mat4, loaded: bool) {
     rig.joint("hull", at);
     // The floor sits above the waterline so no water shows inside.
     rig.boxed(at, [-0.05, 0.22, 0.0], [0.68, 0.05, 0.4], PLANK);
@@ -97,16 +171,6 @@ fn boat(rig: &mut Rig, at: Mat4, stroke: f32, loaded: bool) {
     rig.boxed(at, [1.08, 0.42, 0.0], [0.05, 0.13, 0.05], BEAM);
     rig.boxed(at, [-0.77, 0.34, 0.0], [0.045, 0.16, 0.5], BEAM);
     rig.boxed(at, [-0.45, 0.4, 0.0], [0.13, 0.03, 0.43], PLANK_LIGHT);
-    // Oars pull as the boat moves and rest when it is left.
-    for (name, side) in [("oar_left", -1.0), ("oar_right", 1.0)] {
-        let oar = at
-            * Mat4::from_translation(Vec3::new(-0.05, 0.52, side * 0.5))
-            * Mat4::from_rotation_y(side * stroke.sin() * 0.55)
-            * Mat4::from_rotation_x(side * (0.25 + 0.18 * stroke.cos().max(0.0) - 0.18));
-        rig.joint(name, oar);
-        rig.boxed(oar, [0.0, 0.0, side * 0.3], [0.022, 0.022, 0.55], BEAM);
-        rig.boxed(oar, [0.0, -0.01, side * 0.98], [0.09, 0.014, 0.18], PLANK_LIGHT);
-    }
     if loaded {
         rig.joint("cargo", at);
         rig.boxed(at, [0.45, 0.38, 0.0], [0.17, 0.12, 0.2], SACK);

@@ -52,6 +52,9 @@ impl App {
         for (cell, block) in self.session.broken.drain(..) {
             self.debris.burst(cell, block);
         }
+        for splash in self.session.splashes.drain(..) {
+            self.debris.wake.add(splash);
+        }
         for (at, along) in self.session.smoke.drain(..) {
             self.debris.smoke(at, along);
         }

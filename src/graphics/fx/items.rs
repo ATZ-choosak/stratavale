@@ -282,6 +282,79 @@ fn chest(rig: &mut Rig) {
     }
 }
 
+/// The parts machines are built from, each filling one cell, its front +x.
+fn part(rig: &mut Rig, block: Block) {
+    const IRON: [u8; 3] = [104, 108, 120];
+    const DARK: [u8; 3] = [56, 58, 68];
+    const COPPER: [u8; 3] = [204, 132, 78];
+    const BRASS: [u8; 3] = [206, 164, 84];
+    const TYRE: [u8; 3] = [54, 50, 50];
+    const PLANK: [u8; 3] = [150, 108, 68];
+    const YELLOW: [u8; 3] = [222, 176, 56];
+    const RED: [u8; 3] = [168, 64, 52];
+    let at = Mat4::from_translation(Vec3::splat(0.5));
+    rig.joint("body", at);
+    match block {
+        Block::Engine => {
+            rig.boxed(at, [0.0, -0.3, 0.0], [0.45, 0.2, 0.36], DARK);
+            rig.boxed(at, [0.0, 0.02, 0.0], [0.38, 0.14, 0.28], IRON);
+            for x in [-0.24, 0.0, 0.24] {
+                rig.boxed(at, [x, 0.26, 0.0], [0.09, 0.11, 0.17], IRON);
+                rig.boxed(at, [x, 0.39, 0.0], [0.06, 0.03, 0.12], BRASS);
+            }
+            for side in [-0.34, 0.34] {
+                rig.boxed(at, [0.0, 0.03, side], [0.3, 0.035, 0.035], COPPER);
+            }
+            rig.boxed(at, [0.45, -0.2, 0.0], [0.05, 0.16, 0.16], BRASS);
+        }
+        Block::DriveWheel => {
+            for i in 0..12 {
+                let turn = at * Mat4::from_rotation_z(i as f32 * std::f32::consts::TAU / 12.0);
+                rig.boxed(turn, [0.0, 0.41, 0.0], [0.135, 0.075, 0.17], TYRE);
+                rig.boxed(turn, [0.0, 0.3, 0.0], [0.1, 0.045, 0.13], PLANK);
+            }
+            for i in 0..4 {
+                let turn = at * Mat4::from_rotation_z(i as f32 * std::f32::consts::FRAC_PI_4);
+                rig.boxed(turn, [0.0, 0.0, 0.0], [0.04, 0.28, 0.07], PLANK);
+            }
+            rig.boxed(at, [0.0, 0.0, 0.0], [0.11, 0.11, 0.2], IRON);
+        }
+        Block::Propeller => {
+            rig.boxed(at, [0.15, 0.0, 0.0], [0.34, 0.07, 0.07], DARK);
+            rig.boxed(at, [-0.24, 0.0, 0.0], [0.1, 0.12, 0.12], IRON);
+            for i in 0..3 {
+                let turn = at * Mat4::from_rotation_x(i as f32 * std::f32::consts::TAU / 3.0);
+                let blade = turn * Mat4::from_translation(Vec3::new(-0.24, 0.27, 0.0)) * Mat4::from_rotation_y(0.5);
+                rig.boxed(blade, [0.0, 0.0, 0.0], [0.025, 0.19, 0.11], BRASS);
+            }
+        }
+        Block::DriverSeat => {
+            rig.boxed(at, [0.0, -0.38, 0.0], [0.4, 0.12, 0.4], PLANK);
+            rig.boxed(at, [0.02, -0.18, 0.0], [0.34, 0.08, 0.34], RED);
+            rig.boxed(at, [-0.36, 0.14, 0.0], [0.08, 0.32, 0.34], RED);
+            rig.boxed(at, [0.36, 0.0, 0.0], [0.035, 0.22, 0.035], IRON);
+            rig.boxed(at, [0.36, 0.24, 0.0], [0.03, 0.03, 0.17], DARK);
+        }
+        _ => {
+            // The lift: a striped table on crossed arms.
+            for (y, tall) in [(-0.44, 0.06), (0.42, 0.08)] {
+                for i in 0..8 {
+                    let x = -0.42 + 0.12 * i as f32;
+                    let color = if i % 2 == 0 { YELLOW } else { DARK };
+                    rig.boxed(at, [x, y, 0.0], [0.06, tall, 0.48], color);
+                }
+            }
+            for z in [-0.36, 0.36] {
+                for lean in [-0.72, 0.72] {
+                    let arm = at * Mat4::from_translation(Vec3::new(0.0, 0.0, z)) * Mat4::from_rotation_z(lean);
+                    rig.boxed(arm, [0.0, 0.0, 0.0], [0.05, 0.5, 0.04], IRON);
+                }
+            }
+            rig.boxed(at, [0.0, 0.0, 0.0], [0.07, 0.07, 0.42], BRASS);
+        }
+    }
+}
+
 /// Every model of this file and its neighbours, as built by code.
 pub fn sources() -> Vec<(String, Describe)> {
     let one = Mat4::IDENTITY;
@@ -305,6 +378,9 @@ pub fn sources() -> Vec<(String, Describe)> {
     list.push(("blocks/torch".to_string(), Box::new(move |rig| torch(rig, middle))));
     list.push(("blocks/cactus".to_string(), Box::new(cactus)));
     list.push(("blocks/chest".to_string(), Box::new(chest)));
+    for block in Block::ITEMS.into_iter().filter(|b| b.is_part()) {
+        list.push((block_model(block), Box::new(move |rig| part(rig, block))));
+    }
     for &kind in Crop::ALL {
         for stage in 0..crate::world::block::STAGES {
             list.push((block_model(kind.block(stage)), Box::new(move |rig| crop(rig, kind, stage))));

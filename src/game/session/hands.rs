@@ -259,7 +259,17 @@ impl Session {
         if !held {
             self.place_wait = 0.0;
         }
-        if fresh && self.use_vehicle(terrain) {
+        // A lift with something to do; otherwise it is only a block.
+        if fresh
+            && !self.sneaking
+            && let Some(hit) = self.target(terrain)
+            && terrain.block(hit.block) == Block::BuildLift
+            && self.use_lift(hit.block, terrain)
+        {
+            self.place_wait = f32::INFINITY;
+            return;
+        }
+        if fresh && (self.hatch(terrain) || self.use_vehicle(terrain)) {
             // Nothing more happens until the button is let go.
             self.place_wait = f32::INFINITY;
             return;

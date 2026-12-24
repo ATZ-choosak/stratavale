@@ -18,7 +18,7 @@ pub const SIZE: usize = 16;
 pub type Picture = Vec<[u8; 4]>;
 
 /// The faces of cube blocks: file name, block and the y of the face's normal.
-const FACES: [(&str, Block, i32); 39] = [
+const FACES: [(&str, Block, i32); 44] = [
     ("bedrock", Block::Bedrock, 0),
     ("slate", Block::Slate, 0),
     ("stone", Block::Stone, 0),
@@ -58,6 +58,11 @@ const FACES: [(&str, Block, i32); 39] = [
     ("assembly_side", Block::AssemblyBench, 0),
     ("chest_top", Block::Chest, 1),
     ("chest_side", Block::Chest, 0),
+    ("build_lift", Block::BuildLift, 0),
+    ("engine", Block::Engine, 0),
+    ("drive_wheel", Block::DriveWheel, 0),
+    ("propeller", Block::Propeller, 0),
+    ("driver_seat", Block::DriverSeat, 0),
 ];
 
 /// Plants drawn as crossed cards, which use their item picture in the world.

@@ -41,6 +41,19 @@ pub enum Kind {
 impl Kind {
     pub const ALL: [Kind; 6] = [Kind::Pig, Kind::Cow, Kind::Fish, Kind::Bear, Kind::Deer, Kind::Rabbit];
 
+    /// The animal that hatches from `egg`.
+    pub fn of_egg(egg: Block) -> Option<Kind> {
+        match egg {
+            Block::PigEgg => Some(Kind::Pig),
+            Block::CowEgg => Some(Kind::Cow),
+            Block::BearEgg => Some(Kind::Bear),
+            Block::FishEgg => Some(Kind::Fish),
+            Block::DeerEgg => Some(Kind::Deer),
+            Block::RabbitEgg => Some(Kind::Rabbit),
+            _ => None,
+        }
+    }
+
     /// Half width and height of the collision box.
     pub fn size(self) -> (f32, f32) {
         match self {

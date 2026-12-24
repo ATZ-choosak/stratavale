@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use glam::{IVec3, Vec3};
 
 use crate::game::sky::Weather;
-use crate::game::vehicles::{Craft, Vehicle};
+use crate::game::vehicles::{Craft, MAX_PARTS, Part, Vehicle};
 use crate::game::{CHEST_SLOTS, Chest, Mode, SLOTS, Stack};
 use crate::noise;
 use crate::storage::settings::Settings;
@@ -119,6 +119,13 @@ impl WorldMeta {
         for (i, v) in self.vehicles.iter().enumerate() {
             let (p, item) = (v.position, v.kind.item() as u8);
             text += &format!("vehicle={item},{},{},{},{},{},{}\n", p.x, p.y, p.z, v.yaw, v.health, v.ox as u8);
+            if v.fuel > 0.0 {
+                text += &format!("fuel={i},{}\n", v.fuel);
+            }
+            for part in &v.parts {
+                let (p, id) = (part.at, part.block as u8);
+                text += &format!("part={i},{},{},{},{id}\n", p.x, p.y, p.z);
+            }
             for (slot, stack) in v.cargo.iter().enumerate().filter_map(|(s, c)| c.map(|c| (s, c))) {
                 text += &format!("cargo={i},{slot},{},{}\n", stack.block as u8, stack.count);
             }
@@ -186,7 +193,8 @@ impl WorldMeta {
                 "vehicle" => {
                     let parts: Vec<f32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
                     if let [item, x, y, z, yaw, health, ox] = parts[..]
-                        && let Some(kind) = Block::from_u8(item as u8).and_then(Craft::of)
+                        && let Some(block) = Block::from_u8(item as u8)
+                        && let Some(kind) = Craft::of(block).or((block == Block::BuildLift).then_some(Craft::Built))
                     {
                         let mut vehicle = Vehicle::new(kind, Vec3::new(x, y, z), yaw);
                         vehicle.health = health;
@@ -194,7 +202,25 @@ impl WorldMeta {
                         meta.vehicles.push(vehicle);
                     }
                 }
-                // Follows the line of the vehicle it is in.
+                // These follow the line of the vehicle they belong to.
+                "fuel" => {
+                    let parts: Vec<f32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [vehicle, fuel] = parts[..]
+                        && let Some(vehicle) = meta.vehicles.get_mut(vehicle as usize)
+                    {
+                        vehicle.fuel = fuel;
+                    }
+                }
+                "part" => {
+                    let parts: Vec<f32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [vehicle, x, y, z, id] = parts[..]
+                        && let Some(vehicle) = meta.vehicles.get_mut(vehicle as usize)
+                        && vehicle.parts.len() < MAX_PARTS
+                        && let Some(block) = Block::from_u8(id as u8)
+                    {
+                        vehicle.parts.push(Part { at: Vec3::new(x, y, z), block });
+                    }
+                }
                 "cargo" => {
                     let parts: Vec<u32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
                     if let [vehicle, slot, id, count] = parts[..]
@@ -400,7 +426,10 @@ mod tests {
         let mut cart = Vehicle::new(Craft::Cart, Vec3::new(2.0, 70.0, -8.5), 1.25);
         (cart.ox, cart.health) = (true, 12.0);
         cart.cargo[26] = Some(Stack { block: Block::Corn, count: 40 });
-        meta.vehicles = vec![Vehicle::new(Craft::Boat, Vec3::ZERO, 0.0), cart];
+        let mut machine = Vehicle::new(Craft::Built, Vec3::new(9.0, 64.0, 2.5), 0.0);
+        machine.parts = vec![Part { at: Vec3::new(0.0, 0.5, -0.5), block: Block::DriverSeat }];
+        machine.fuel = 12.5;
+        meta.vehicles = vec![Vehicle::new(Craft::Boat, Vec3::ZERO, 0.0), cart, machine];
         let mut chest = [None; CHEST_SLOTS];
         chest[0] = Some(Stack { block: Block::Stone, count: 12 });
         chest[26] = Some(Stack { block: Block::Arrow, count: 3 });

@@ -382,7 +382,7 @@ pub fn build(around: &Neighborhood, world_x: i32, world_z: i32) -> ChunkMesh {
                 if block == Block::Air {
                     continue;
                 }
-                if matches!(block, Block::Torch | Block::Cactus | Block::Chest) || block.crop().is_some() {
+                if matches!(block, Block::Torch | Block::Cactus) || block.is_shaped() || block.crop().is_some() {
                     let at = [world_x + x, y, world_z + z];
                     let around = (volume.block(x, y - 1, z), volume.block(x, y + 1, z));
                     let (sky, glow) = volume.light(x, y, z);

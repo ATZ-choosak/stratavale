@@ -19,10 +19,15 @@ pub enum ItemTab {
     Gear,
     /// Things to make other things from.
     Parts,
+    /// Vehicles and what they are built from.
+    Build,
+    /// Animals to hatch.
+    Eggs,
 }
 
 impl ItemTab {
-    pub const ALL: [ItemTab; 5] = [ItemTab::Blocks, ItemTab::Nature, ItemTab::Food, ItemTab::Gear, ItemTab::Parts];
+    pub const ALL: [ItemTab; 7] =
+        [ItemTab::Blocks, ItemTab::Nature, ItemTab::Food, ItemTab::Gear, ItemTab::Parts, ItemTab::Build, ItemTab::Eggs];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -31,6 +36,8 @@ impl ItemTab {
             ItemTab::Food => "Food",
             ItemTab::Gear => "Gear",
             ItemTab::Parts => "Parts",
+            ItemTab::Build => "Build",
+            ItemTab::Eggs => "Eggs",
         }
     }
 
@@ -38,7 +45,10 @@ impl ItemTab {
         use Block::*;
         match block {
             _ if block.food().is_some() || block.planting().is_some() => ItemTab::Food,
-            Coat | FurCoat | Arrow | Bullet | Cart | Boat => ItemTab::Gear,
+            _ if block.is_egg() => ItemTab::Eggs,
+            _ if block.is_part() => ItemTab::Build,
+            Cart | Boat | Motorboat => ItemTab::Build,
+            Coat | FurCoat | Arrow | Bullet => ItemTab::Gear,
             _ if block.tool().is_some() || block.is_bucket() => ItemTab::Gear,
             Rope | Gunpowder | Hide | WoodWheel | Compost | FishMeal => ItemTab::Parts,
             _ if block.is_material() => ItemTab::Parts,

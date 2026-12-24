@@ -112,6 +112,12 @@ instead). A chest with anything in it cannot be broken.
 In survival a checklist leads through the first steps (turn it off under
 Settings), and achievements are listed in the pause menu.
 
+## Spawn eggs
+
+Creative has an **Eggs** tab with one egg for every animal. Right click with it
+to hatch the animal where you point (a fish egg goes into water). Animals are
+still not saved, and wander off when you travel far.
+
 ## Hunting
 
 Deer and rabbits run from anyone they hear: sprinting carries furthest, walking
@@ -129,7 +135,7 @@ less, and creeping (Left Shift) or standing still lets you get close.
 - **Hides:** deer, cows and bears leave them. Four and a rope make a fur coat,
   warmer than the cotton one.
 
-## Carts and boats
+## Carts, boats and machines
 
 Make an assembly bench (20 planks and 4 iron ingots at a workbench) to build
 them beside it.
@@ -139,12 +145,43 @@ them beside it.
   corn, greens or rice from the hold or your pack. Without a cow it can only be
   pushed slowly. Gravel and planks are fast going; snow and rain-soaked ground
   are slow.
-- **Rowing boat:** 12 planks. Set it on water and right click to get in.
+- **Rowing boat:** 12 planks. Set it on water and right click to get in. It is
+  rowed stroke by stroke, glides on after you stop, turns on one oar and drifts
+  with running water.
+- **Motor boat:** 12 planks, an engine and a propeller. Much faster, but the
+  engine burns coal from the hold or your pack (one lump lasts 45 seconds; free
+  in creative).
+
+Hulls bob and lean on the water and leave a wake behind.
 
 W and S drive, A and D steer, and Shift gets off. Shift and right click opens
 the hold (27 slots on a cart, 18 on a boat). A long fall cracks a vehicle: right
 click it with planks to mend it. Three left clicks pack up an empty, mended one.
 Vehicles and their loads are saved with the world.
+
+### Building your own
+
+1. Put down a **build lift** (4 planks and 3 iron ingots at a workbench).
+2. Build on top of it, keeping clear of the ground: any solid blocks, plus a
+   **driver seat** (required), **engines**, **drive wheels** and **propellers**.
+   All of them are in the Build tab in creative.
+3. Stand so you face the way its front should be, and right click the lift. The
+   structure comes loose as one machine (at most 256 blocks, 8 out from the
+   lift).
+4. Right click the machine to take the seat. To change it, right click an empty
+   lift near it and it is set back down as blocks.
+
+Wheels on the lowest layer roll it on land; a propeller under water drives it as
+a boat. Both need an engine and coal to get anywhere. More engines go faster and
+heavier builds slower. Wood floats and stone sinks, so build hulls of planks.
+Machines turn as a whole: there are no hinges or moving joints, you cannot stand
+on them while they move, and they take no damage.
+
+(Shift and right click places a block against a lift instead of using it.)
+
+Parts: an engine is 4 iron and 2 copper ingots at an anvil, a propeller 3 copper
+ingots at an anvil, a drive wheel 4 planks and 1 iron ingot at a workbench, and a
+driver seat 4 planks at a workbench.
 
 ## Speed
 
@@ -242,8 +279,8 @@ cargo run --release -- --sounds sounds-preview
 
 ## Not yet included
 
-Vehicles, villages, chests, beds, tool wear,
-multiplayer and wall torches. Animals and dropped items are not
+Villages, beds, tool wear, multiplayer and wall
+torches. Animals and dropped items are not
 saved.
 
 ## Code

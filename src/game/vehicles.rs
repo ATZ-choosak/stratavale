@@ -1,22 +1,33 @@
-//! The ox cart and the rowing boat: where they are, what they carry and how
-//! they move. Unlike animals they are saved with the world.
+//! Carts, boats and the vehicles players build: where they are, what they
+//! carry and how they move. Unlike animals they are saved with the world.
 
-use glam::{IVec3, Vec3};
+use glam::{IVec3, Mat3, Vec3};
 
 use super::mobs::ray_box;
+use super::player::current_at;
 use super::{Stack, Terrain};
 use crate::world::block::Block;
+
+mod built;
+mod water;
+pub use built::{MAX_PARTS, Part, assemble, take_apart};
+pub use water::{Splash, SplashKind, surface_at};
 
 /// Slots in the largest hold.
 pub const CARGO: usize = 27;
 const GRAVITY: f32 = 22.0;
 /// Blocks a cow draws a cart on one mouthful.
 pub const FODDER_REACH: f32 = 120.0;
+/// Seconds an engine runs on one lump of coal.
+pub const FUEL_SECONDS: f32 = 45.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Craft {
     Cart,
     Boat,
+    Motorboat,
+    /// Put together block by block on a build lift.
+    Built,
 }
 
 impl Craft {
@@ -24,6 +35,8 @@ impl Craft {
         match self {
             Craft::Cart => "Cart",
             Craft::Boat => "Rowing boat",
+            Craft::Motorboat => "Motor boat",
+            Craft::Built => "Machine",
         }
     }
 
@@ -32,37 +45,31 @@ impl Craft {
         match self {
             Craft::Cart => Block::Cart,
             Craft::Boat => Block::Boat,
+            Craft::Motorboat => Block::Motorboat,
+            Craft::Built => Block::BuildLift,
         }
     }
 
+    /// The vehicle set down from `item`.
     pub fn of(item: Block) -> Option<Craft> {
         match item {
             Block::Cart => Some(Craft::Cart),
             Block::Boat => Some(Craft::Boat),
+            Block::Motorboat => Some(Craft::Motorboat),
             _ => None,
         }
     }
 
-    /// Half width and height of the box it collides with.
-    pub fn size(self) -> (f32, f32) {
-        match self {
-            Craft::Cart => (0.7, 1.1),
-            Craft::Boat => (0.6, 0.6),
-        }
-    }
-
-    /// Height of the seat above the bottom.
-    pub fn seat(self) -> f32 {
-        match self {
-            Craft::Cart => 0.85,
-            Craft::Boat => 0.35,
-        }
+    /// A hull made to sit on water.
+    pub fn is_boat(self) -> bool {
+        matches!(self, Craft::Boat | Craft::Motorboat)
     }
 
     pub fn holds(self) -> usize {
         match self {
             Craft::Cart => CARGO,
-            Craft::Boat => 18,
+            Craft::Boat | Craft::Motorboat => 18,
+            Craft::Built => 0,
         }
     }
 
@@ -70,6 +77,8 @@ impl Craft {
         match self {
             Craft::Cart => 20.0,
             Craft::Boat => 14.0,
+            Craft::Motorboat => 18.0,
+            Craft::Built => 1000.0,
         }
     }
 }
@@ -87,12 +96,33 @@ pub struct Vehicle {
     pub cargo: [Option<Stack>; CARGO],
     /// Blocks still to go before the cow wants feeding.
     pub fodder: f32,
+    /// What a built machine is made of; empty for the others.
+    pub parts: Vec<Part>,
+    /// Seconds the engine still runs on the coal it has taken.
+    pub fuel: f32,
     pub speed: f32,
-    /// Distance rolled or rowed, for wheels, oars and legs.
+    /// Distance rolled or sailed, for wheels and legs.
     pub travel: f32,
     /// Blows taken toward packing it up, and how long they are remembered.
     pub knocks: u8,
     pub knock_time: f32,
+    /// How fast the heading is changing.
+    pub turning: f32,
+    /// Lean of the hull, for drawing.
+    pub pitch: f32,
+    pub roll: f32,
+    /// Where the oars are in their stroke, and how hard each is pulled.
+    pub stroke: f32,
+    pub oars: [f32; 2],
+    /// Which way the oars are worked: 1 ahead, -1 astern.
+    pub backing: f32,
+    /// How hard the engine is running, 0..1, and how far the screw has turned.
+    pub revs: f32,
+    pub spin: f32,
+    /// Seconds it has existed, for the slap of the waves.
+    age: f32,
+    /// Distance sailed since the last mark of the wake.
+    wake: f32,
     rise: f32,
     grounded: bool,
     fall_peak: f32,
@@ -108,10 +138,22 @@ impl Vehicle {
             ox: false,
             cargo: [None; CARGO],
             fodder: 0.0,
+            parts: Vec::new(),
+            fuel: 0.0,
             speed: 0.0,
             travel: 0.0,
             knocks: 0,
             knock_time: 0.0,
+            turning: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            stroke: 0.0,
+            oars: [0.0; 2],
+            backing: 1.0,
+            revs: 0.0,
+            spin: 0.0,
+            age: 0.0,
+            wake: 0.0,
             rise: 0.0,
             grounded: false,
             fall_peak: position.y,
@@ -122,13 +164,53 @@ impl Vehicle {
         Vec3::new(self.yaw.cos(), 0.0, self.yaw.sin())
     }
 
+    /// A point given forward, up and right of the bottom's centre, in the world.
+    pub fn place(&self, local: Vec3) -> Vec3 {
+        self.position + Mat3::from_rotation_y(-self.yaw) * local
+    }
+
     pub fn loaded(&self) -> bool {
         self.cargo.iter().any(Option::is_some)
     }
 
+    /// Reach from the centre and height of what it takes up.
+    pub fn size(&self) -> (f32, f32) {
+        match self.kind {
+            Craft::Cart => (0.7, 1.1),
+            Craft::Boat | Craft::Motorboat => (0.6, 0.6),
+            Craft::Built => built::size(&self.parts),
+        }
+    }
+
+    /// Where a rider sits.
+    pub fn seat_point(&self) -> Vec3 {
+        match self.kind {
+            Craft::Cart => self.position + Vec3::Y * 0.85,
+            Craft::Boat => self.position + Vec3::Y * 0.35,
+            Craft::Motorboat => self.place(Vec3::new(-0.3, 0.4, 0.0)),
+            Craft::Built => {
+                let seat = self.parts.iter().find(|p| p.block == Block::DriverSeat);
+                self.place(seat.map_or(Vec3::Y, |p| p.at))
+            }
+        }
+    }
+
+    /// Whether it has an engine that wants coal.
+    pub fn motorised(&self) -> bool {
+        self.kind == Craft::Motorboat || self.parts.iter().any(|p| p.block == Block::Engine)
+    }
+
     /// Distance along a ray to it, if the ray meets it.
     pub fn hit(&self, origin: Vec3, direction: Vec3) -> Option<f32> {
-        let (half, height) = self.kind.size();
+        if self.kind == Craft::Built {
+            // The ray is turned into the machine's own frame.
+            let turn = Mat3::from_rotation_y(self.yaw);
+            let (origin, direction) = (turn * (origin - self.position), turn * direction);
+            let half = Vec3::splat(0.5);
+            let parts = self.parts.iter().filter_map(|p| ray_box(origin, direction, p.at - half, p.at + half));
+            return parts.min_by(f32::total_cmp);
+        }
+        let (half, height) = self.size();
         let (lo, hi) = (Vec3::new(half, 0.0, half), Vec3::new(half, height, half));
         ray_box(origin, direction, self.position - lo, self.position + hi)
     }
@@ -139,15 +221,22 @@ impl Vehicle {
             return 0.0;
         }
         let at = |dy: f32| terrain.block((self.position + Vec3::Y * dy).floor().as_ivec3());
+        let afloat = at(0.1).is_water() || at(-0.2).is_water();
         match self.kind {
+            // Dragged over land.
             Craft::Boat => {
-                if at(0.1).is_water() || at(-0.2).is_water() {
+                if afloat {
                     6.5
                 } else {
-                    // Dragged over land.
                     0.8
                 }
             }
+            Craft::Motorboat => match (afloat, self.fuel > 0.0) {
+                (true, true) => 11.0,
+                (true, false) => 1.0,
+                (false, _) => 0.8,
+            },
+            Craft::Built => built::top_speed(self, terrain),
             Craft::Cart => {
                 // Without a cow in front it is pushed along.
                 let pull = if self.ox && !hungry { 7.5 } else { 1.6 };
@@ -162,52 +251,46 @@ impl Vehicle {
     }
 
     /// Moves one step. `throttle` and `turn` run from -1 to 1 and `top` is
-    /// the fastest it may go. Returns the distance covered over the ground.
-    pub fn drive(&mut self, throttle: f32, turn: f32, top: f32, dt: f32, terrain: &impl Terrain) -> f32 {
+    /// the fastest it may go. Returns the distance covered over the ground and
+    /// leaves what it did to the water in `splashes`.
+    pub fn drive(
+        &mut self,
+        throttle: f32,
+        turn: f32,
+        top: f32,
+        dt: f32,
+        terrain: &impl Terrain,
+        splashes: &mut Vec<Splash>,
+    ) -> f32 {
+        self.age += dt;
         let water = |p: Vec3| terrain.block(p.floor().as_ivec3()).is_water();
-        if self.health > 0.0 {
-            self.yaw = (self.yaw + turn * 1.7 * dt).rem_euclid(std::f32::consts::TAU);
-        }
-        let target = throttle * top * if throttle < 0.0 { 0.4 } else { 1.0 };
-        self.speed += (target - self.speed) * (dt * 2.5).min(1.0);
-
-        let floats = self.kind == Craft::Boat;
-        let afloat = floats && water(self.position - Vec3::Y * 0.05);
-        if floats && water(self.position + Vec3::Y * 0.25) {
-            self.rise = 1.5;
-        } else if afloat {
-            self.rise = 0.0;
-        } else {
-            self.rise = (self.rise - GRAVITY * dt).max(-20.0);
-        }
-        let next = self.position + Vec3::Y * self.rise * dt;
-        if self.collides(next, terrain) {
-            if self.rise < 0.0 {
-                self.grounded = true;
-                let floor = next.y.floor() + 1.0;
-                if floor <= self.position.y && !self.collides(self.position.with_y(floor), terrain) {
-                    self.position.y = floor;
-                }
-            }
-            self.rise = 0.0;
-        } else {
-            if self.rise < 0.0 {
-                self.grounded = false;
-            }
-            self.position = next;
-        }
+        let was_afloat = self.floating(terrain);
+        let sinking = self.rise;
+        self.heave(dt, terrain);
         self.land(water(self.position));
+        let afloat = self.floating(terrain);
+        if afloat && !was_afloat && sinking < -3.0 {
+            splashes.push(Splash::new(SplashKind::Plunge, self.position, self.yaw, -sinking / 8.0, terrain));
+        }
+
+        let before_speed = self.speed;
+        self.propel(throttle, turn, top, afloat, dt, splashes, terrain);
+        self.steer(turn, afloat, dt, terrain);
 
         let before = self.position;
-        let step = self.forward() * self.speed * dt;
+        let mut step = self.forward() * self.speed * dt;
+        if afloat {
+            // Running water carries a hull along.
+            step += current_at(self.position - Vec3::Y * 0.1, &|p| terrain.block(p)) * dt;
+        }
         for part in [Vec3::new(step.x, 0.0, 0.0), Vec3::new(0.0, 0.0, step.z)] {
             let next = self.position + part;
             let drowned = self.kind == Craft::Cart && water(next + Vec3::Y * 0.6);
             if drowned {
                 self.speed = 0.0;
-            } else if !self.collides(next, terrain) {
+            } else if !self.collides(next, self.yaw, terrain) {
                 self.position = next;
-            } else if (self.grounded || afloat) && !self.collides(next + Vec3::Y * 1.02, terrain) {
+            } else if (self.grounded || afloat) && !self.collides(next + Vec3::Y * 1.02, self.yaw, terrain) {
                 // Wheels and keels ride up a step of one block.
                 self.position = next + Vec3::Y * 1.02;
             } else {
@@ -216,14 +299,191 @@ impl Vehicle {
         }
         let moved = (self.position - before).with_y(0.0).length();
         self.travel += moved * self.speed.signum();
+        self.lean((self.speed - before_speed) / dt.max(1e-4), afloat, dt);
+        if afloat {
+            self.wash(moved, dt, splashes, terrain);
+        }
         moved
+    }
+
+    /// Falling, or riding the water like a float on a spring.
+    fn heave(&mut self, dt: f32, terrain: &impl Terrain) {
+        match self.kind {
+            Craft::Boat | Craft::Motorboat => match surface_at(self.position + Vec3::Y * 0.15, terrain) {
+                Some(surface) if self.position.y < surface + 0.1 => {
+                    let swell = (self.age * 1.7).sin() * 0.025 + (self.age * 2.9).sin() * 0.012;
+                    let sink = surface - 0.16 + swell - self.position.y;
+                    self.rise += (sink.clamp(-0.6, 0.8) * 34.0 - self.rise * 5.0) * dt;
+                }
+                _ => self.rise = (self.rise - GRAVITY * dt).max(-20.0),
+            },
+            Craft::Built => self.rise = built::buoyancy(self, dt, terrain),
+            Craft::Cart => self.rise = (self.rise - GRAVITY * dt).max(-20.0),
+        }
+        let next = self.position + Vec3::Y * self.rise * dt;
+        if self.collides(next, self.yaw, terrain) {
+            if self.rise < 0.0 {
+                self.grounded = true;
+                let lift = match self.kind {
+                    Craft::Built => built::bottom(&self.parts),
+                    _ => 0.0,
+                };
+                let floor = (next.y + lift).floor() + 1.0 - lift;
+                if floor <= self.position.y && !self.collides(self.position.with_y(floor), self.yaw, terrain) {
+                    self.position.y = floor;
+                }
+            }
+            self.rise = 0.0;
+        } else {
+            if self.rise.abs() > 0.5 {
+                self.grounded = false;
+            }
+            self.position = next;
+        }
+    }
+
+    /// Changes the speed: oars pull in strokes and water drags, engines push
+    /// steadily, wheels and cows answer at once.
+    #[allow(clippy::too_many_arguments)]
+    fn propel(
+        &mut self,
+        throttle: f32,
+        turn: f32,
+        top: f32,
+        afloat: bool,
+        dt: f32,
+        splashes: &mut Vec<Splash>,
+        terrain: &impl Terrain,
+    ) {
+        let wanted = throttle * top * if throttle < 0.0 { 0.4 } else { 1.0 };
+        let running = self.motorised() && self.fuel > 0.0 && throttle != 0.0;
+        self.revs += (if running { 1.0 } else { 0.0 } - self.revs) * (dt * 3.0).min(1.0);
+        self.spin = (self.spin + self.revs * throttle.signum() * 22.0 * dt).rem_euclid(std::f32::consts::TAU);
+        match self.kind {
+            Craft::Boat if afloat => {
+                // Turning on the spot works one oar alone.
+                let pull = |side: f32| {
+                    if throttle != 0.0 {
+                        if turn * side > 0.0 { 0.35 } else { 1.0 }
+                    } else if turn * side < 0.0 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                };
+                self.oars = [pull(-1.0), pull(1.0)];
+                if throttle != 0.0 {
+                    self.backing = throttle.signum();
+                }
+                let rowing = self.health > 0.0 && (throttle != 0.0 || turn != 0.0);
+                let mut thrust = 0.0;
+                if rowing {
+                    let was = self.stroke;
+                    self.stroke = (self.stroke + 3.6 * dt).rem_euclid(std::f32::consts::TAU);
+                    // The blades bite for the first half of the stroke.
+                    thrust = throttle * self.stroke.sin().max(0.0) * top * 0.8 * std::f32::consts::PI;
+                    if was > self.stroke {
+                        for (side, amount) in [-1.0, 1.0].into_iter().zip(self.oars) {
+                            if amount > 0.0 {
+                                let blade = self.place(Vec3::new(0.35 * self.backing, 0.1, side * 1.45));
+                                splashes.push(Splash::new(SplashKind::Oar, blade, self.yaw, amount, terrain));
+                            }
+                        }
+                    }
+                } else {
+                    self.oars = [0.0; 2];
+                }
+                // Held astern the oars brake harder than they drive.
+                self.speed += (thrust - self.speed * 0.8) * dt;
+            }
+            Craft::Motorboat if afloat => {
+                let gain = if running { 1.1 } else { 0.6 };
+                self.speed += (wanted * self.revs.max(if running { 0.0 } else { 1.0 }) - self.speed) * gain * dt;
+            }
+            Craft::Built => {
+                let ease = built::ease(self, afloat);
+                self.speed += (wanted - self.speed) * (dt * ease).min(1.0);
+                self.oars = [0.0; 2];
+            }
+            _ => {
+                self.oars = [0.0; 2];
+                self.speed += (wanted - self.speed) * (dt * 2.5).min(1.0);
+            }
+        }
+    }
+
+    /// Turns toward where A and D ask; a hull swings on a while.
+    fn steer(&mut self, turn: f32, afloat: bool, dt: f32, terrain: &impl Terrain) {
+        let rate = match self.kind {
+            Craft::Cart => 1.7,
+            Craft::Boat => 1.5,
+            // A rudder needs water going past it.
+            Craft::Motorboat => 0.5 + (self.speed.abs() / 6.0).min(1.0) * 1.1,
+            Craft::Built => built::turn_rate(self),
+        };
+        let wanted = if self.health > 0.0 { turn * rate } else { 0.0 };
+        let answer = if afloat { 2.2 } else { 14.0 };
+        self.turning += (wanted - self.turning) * (dt * answer).min(1.0);
+        if self.turning.abs() > 1e-3 {
+            let yaw = (self.yaw + self.turning * dt).rem_euclid(std::f32::consts::TAU);
+            // A long machine cannot swing through a wall.
+            if self.kind != Craft::Built || !self.collides(self.position, yaw, terrain) {
+                self.yaw = yaw;
+            } else {
+                self.turning = 0.0;
+            }
+        }
+    }
+
+    /// Bows up under way, leaning in the turns and rocking when still.
+    fn lean(&mut self, gain: f32, afloat: bool, dt: f32) {
+        let (mut pitch, mut roll) = (0.0, 0.0);
+        if afloat {
+            let size = if self.kind == Craft::Built { 0.35 } else { 1.0 };
+            pitch = (gain * 0.018 + (self.speed / 11.0).max(0.0) * 0.07 + (self.age * 1.3).sin() * 0.02) * size;
+            roll = (self.turning * self.speed * 0.018 + (self.age * 1.9).sin() * 0.025) * size;
+        }
+        let ease = (dt * 6.0).min(1.0);
+        self.pitch += (pitch.clamp(-0.12, 0.16) - self.pitch) * ease;
+        self.roll += (roll.clamp(-0.16, 0.16) - self.roll) * ease;
+    }
+
+    /// Leaves a wake behind, or rings while it sits.
+    fn wash(&mut self, moved: f32, dt: f32, splashes: &mut Vec<Splash>, terrain: &impl Terrain) {
+        let (half, _) = self.size();
+        let still = self.speed.abs() < 0.6;
+        self.wake += if still { dt * 0.25 } else { moved };
+        if self.wake < 0.45 {
+            return;
+        }
+        self.wake = 0.0;
+        if still {
+            splashes.push(Splash::new(SplashKind::Ring, self.position, self.yaw, half, terrain));
+            return;
+        }
+        let stern = self.place(Vec3::new(-self.speed.signum() * (half + 0.15), 0.1, 0.0));
+        let strength = (self.speed.abs() / 7.0).min(1.5);
+        splashes.push(Splash::new(SplashKind::Wake, stern, self.yaw, strength, terrain));
+        if self.revs > 0.5 {
+            splashes.push(Splash::new(SplashKind::Churn, stern, self.yaw, self.revs, terrain));
+        }
+    }
+
+    fn floating(&self, terrain: &impl Terrain) -> bool {
+        match self.kind {
+            Craft::Boat | Craft::Motorboat => {
+                surface_at(self.position + Vec3::Y * 0.15, terrain).is_some_and(|s| self.position.y < s + 0.05)
+            }
+            Craft::Built => built::afloat(self, terrain),
+            Craft::Cart => false,
+        }
     }
 
     /// A long drop onto hard ground cracks it.
     fn land(&mut self, wet: bool) {
         if self.grounded || wet {
             let fallen = self.fall_peak - self.position.y;
-            if !wet && fallen > 3.0 {
+            if !wet && fallen > 3.0 && self.kind != Craft::Built {
                 self.health = (self.health - (fallen - 3.0) * 2.0).max(0.0);
             }
             self.fall_peak = self.position.y;
@@ -232,11 +492,21 @@ impl Vehicle {
         }
     }
 
-    fn collides(&self, position: Vec3, terrain: &impl Terrain) -> bool {
-        let (half, height) = self.kind.size();
-        let lo = (position - Vec3::new(half, 0.0, half)).floor().as_ivec3();
-        let hi = (position + Vec3::new(half, height, half)).floor().as_ivec3();
-        (lo.y..=hi.y)
-            .any(|y| (lo.z..=hi.z).any(|z| (lo.x..=hi.x).any(|x| terrain.block(IVec3::new(x, y, z)).is_solid())))
+    fn collides(&self, position: Vec3, yaw: f32, terrain: &impl Terrain) -> bool {
+        let solid = |lo: Vec3, hi: Vec3| {
+            let (lo, hi) = (lo.floor().as_ivec3(), hi.floor().as_ivec3());
+            (lo.y..=hi.y)
+                .any(|y| (lo.z..=hi.z).any(|z| (lo.x..=hi.x).any(|x| terrain.block(IVec3::new(x, y, z)).is_solid())))
+        };
+        if self.kind == Craft::Built {
+            let turn = Mat3::from_rotation_y(-yaw);
+            return self.parts.iter().any(|part| {
+                let centre = position + turn * part.at;
+                let half = Vec3::new(0.42, 0.48, 0.42);
+                solid(centre - half, centre + half.with_y(0.45))
+            });
+        }
+        let (half, height) = self.size();
+        solid(position - Vec3::new(half, 0.0, half), position + Vec3::new(half, height, half))
     }
 }

@@ -1,0 +1,3 @@
+newmtl driver_seat
+Kd 1 1 1
+map_Kd driver_seat.png

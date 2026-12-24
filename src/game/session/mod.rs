@@ -16,7 +16,7 @@ use super::progress::{GameEvent, Progress};
 use super::season::Season;
 use super::sky::Weather;
 use super::terrain::raycast_until;
-use super::vehicles::{Craft, Vehicle};
+use super::vehicles::{Craft, Splash, Vehicle};
 use super::{FELT, HUNGRY, Hit, Inventory, MAX_FOOD, Mode, Stack, Terrain, Vitals, raycast};
 use crate::noise;
 use crate::world::block::{Block, Feed, Fluid, Tool};
@@ -122,6 +122,10 @@ pub struct Session {
     pub recoil: f32,
     /// Time still needed to load the musket.
     pub reload: f32,
+    /// What vehicles have done to the water since last drained.
+    pub splashes: Vec<Splash>,
+    /// Time until the engine is heard again.
+    chug_wait: f32,
     /// Musket shots since last drained, for the smoke.
     pub smoke: Vec<(Vec3, Vec3)>,
     /// Sounds to play, drained every frame.
@@ -187,6 +191,8 @@ impl Session {
             draw: 0.0,
             recoil: 0.0,
             reload: 0.0,
+            splashes: Vec::new(),
+            chug_wait: 0.0,
             smoke: Vec::new(),
             cues: Vec::new(),
             air: Air::default(),
@@ -381,7 +387,7 @@ impl Session {
         self.mobs.stir = if !survival {
             0.0
         } else if let Some(v) = driven {
-            if v.kind == Craft::Cart { 12.0 } else { 5.0 }
+            if v.kind == Craft::Cart || v.revs > 0.5 { 12.0 } else { 5.0 }
         } else if speed < 0.5 {
             3.0
         } else if self.sneaking {

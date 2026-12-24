@@ -310,6 +310,9 @@ pub fn drawn_face(block: Block, face_y: i32, x: usize, row: usize) -> [u8; 4] {
     if block == Block::Chest {
         return solid(chest(px, py, side, color));
     }
+    if block.is_part() {
+        return solid(part_face(block, px, py, color));
+    }
     match material {
         MAT_GLOW => solid(scale(color, 0.95 + 0.2 * hash3(px / 2, py / 2, 3))),
         MAT_FURNACE if side && (4..=11).contains(&px) && (2..=7).contains(&py) => {
@@ -346,6 +349,81 @@ fn chest(px: i32, py: i32, side: bool, color: [u8; 3]) -> [u8; 3] {
         return [84, 86, 96];
     }
     if frame { scale(color, 0.55) } else { surface(MAT_PLANKS, px, py, side, color) }
+}
+
+/// A speckled egg in the colours of what comes out of it.
+fn egg(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
+    let (color, _) = block.appearance(0);
+    let (x, y) = (px as f32 - 7.5, py as f32 - 7.0);
+    // Narrower toward the top.
+    let wide = 5.2 - y.max(0.0) * 0.22;
+    let d = (x / wide).powi(2) + (y / 6.6).powi(2);
+    if d > 1.0 {
+        return None;
+    }
+    let shade = if d > 0.7 {
+        0.7
+    } else if x < -1.0 && y > 1.0 {
+        1.2
+    } else {
+        1.0
+    };
+    let spot = hash3(px as i32 / 2, py as i32 / 2, block as i32) > 0.68;
+    Some(scale(if spot { scale(color, 0.55) } else { color }, shade))
+}
+
+/// A hull with an engine hung off its stern.
+fn motorboat(px: usize, py: usize) -> Option<[u8; 3]> {
+    if (10..=12).contains(&py) && (1..=4).contains(&px) {
+        return Some([104, 108, 120]);
+    }
+    if (2..10).contains(&py) && px == 2 {
+        return Some([72, 74, 84]);
+    }
+    if (1..=3).contains(&py) && (1..=3).contains(&px) {
+        return Some([196, 150, 80]);
+    }
+    let low = 4 + 3_usize.saturating_sub(py);
+    if (4..=8).contains(&py) && px >= low.min(5) && px + 8 <= 15 + py.min(8) {
+        return Some(if py == 8 { [170, 122, 78] } else { [132, 86, 52] });
+    }
+    None
+}
+
+/// The faces of the parts vehicles are built from.
+fn part_face(block: Block, px: i32, py: i32, color: [u8; 3]) -> [u8; 3] {
+    let frame = px == 0 || px == 15 || py == 0 || py == 15;
+    let (dx, dy) = (px as f32 - 7.5, py as f32 - 7.5);
+    let d = dx.hypot(dy);
+    match block {
+        Block::DriveWheel if d < 2.0 => [160, 164, 176],
+        Block::DriveWheel if d < 5.0 => [150, 108, 68],
+        Block::DriveWheel if d < 8.0 => color,
+        Block::DriveWheel => scale(color, 0.6),
+        Block::Propeller if d < 2.0 => [90, 92, 104],
+        Block::Propeller if (dx.abs() < 2.0 || dy.abs() < 2.0) && d < 7.5 => color,
+        Block::Propeller => [70, 82, 96],
+        // Yellow and black warning stripes.
+        Block::BuildLift if !(3..13).contains(&py) => {
+            if (px + py) / 3 % 2 == 0 {
+                color
+            } else {
+                [40, 36, 32]
+            }
+        }
+        Block::BuildLift => {
+            if (px - py).abs() < 2 || (px + py - 15).abs() < 2 {
+                color
+            } else {
+                [72, 74, 84]
+            }
+        }
+        Block::Engine if (4..12).contains(&py) && px % 3 == 0 && !frame => [46, 46, 54],
+        Block::Engine if py >= 12 => [196, 150, 80],
+        Block::DriverSeat if py < 5 => [112, 78, 50],
+        _ if frame => scale(color, 0.6),
+        _ => color,
+    }
 }
 
 /// Colour of one cell of a cube face, for icons and held blocks. `face_y` is
@@ -802,6 +880,12 @@ fn goods(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
 pub fn drawn_item(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
     if block == Block::Torch {
         return torch(px, py);
+    }
+    if block.is_egg() {
+        return egg(block, px, py);
+    }
+    if block == Block::Motorboat {
+        return motorboat(px, py);
     }
     if block.tool().is_some() || block.is_material() || block.is_goods() {
         return gear(block, px, py);

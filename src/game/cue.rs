@@ -20,6 +20,8 @@ pub enum Cue {
     Pour,
     Pickup,
     Hurt,
+    /// One beat of a running engine.
+    Chug,
     /// A bite of food.
     Eat,
     /// Something fell into lava.

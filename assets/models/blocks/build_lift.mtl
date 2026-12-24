@@ -1,0 +1,3 @@
+newmtl build_lift
+Kd 1 1 1
+map_Kd build_lift.png

@@ -84,7 +84,7 @@ const fn recipe(
     Recipe { out, count, needs, station, category }
 }
 
-pub const RECIPES: [Recipe; 40] = {
+pub const RECIPES: [Recipe; 46] = {
     use Block::*;
     use Category::*;
     use Station as S;
@@ -135,6 +135,13 @@ pub const RECIPES: [Recipe; 40] = {
         recipe(Boat, 1, &[(Planks, 12)], S::Assembly, Tools),
         // Added after 2.1.
         recipe(Chest, 1, &[(Planks, 8)], S::Workbench, Stations),
+        // Added in 2.2.
+        recipe(BuildLift, 1, &[(Planks, 4), (IronIngot, 3)], S::Workbench, Stations),
+        recipe(Engine, 1, &[(IronIngot, 4), (CopperIngot, 2)], S::Anvil, Tools),
+        recipe(DriveWheel, 1, &[(Planks, 4), (IronIngot, 1)], S::Workbench, Tools),
+        recipe(Propeller, 1, &[(CopperIngot, 3)], S::Anvil, Tools),
+        recipe(DriverSeat, 1, &[(Planks, 4)], S::Workbench, Tools),
+        recipe(Motorboat, 1, &[(Planks, 12), (Engine, 1), (Propeller, 1)], S::Assembly, Tools),
     ]
 };
 
@@ -143,7 +150,7 @@ impl Recipe {
     pub fn seconds(&self) -> f32 {
         match self.out {
             Block::Planks | Block::Stick | Block::Torch | Block::Rope | Block::Arrow => 0.5,
-            Block::Anvil | Block::Musket | Block::AssemblyBench | Block::Cart | Block::Boat => 1.5,
+            Block::Anvil | Block::Musket | Block::AssemblyBench | Block::Cart | Block::Boat | Block::Motorboat => 1.5,
             _ => 0.8,
         }
     }

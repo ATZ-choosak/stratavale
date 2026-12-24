@@ -1,0 +1,3 @@
+newmtl drive_wheel
+Kd 1 1 1
+map_Kd drive_wheel.png

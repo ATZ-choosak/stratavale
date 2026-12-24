@@ -181,7 +181,9 @@ impl Canvas {
         let creative = state.session.mode == Mode::Creative;
         let tall = 200.0;
         let top = (self.height * 0.5 - tall / 2.0 * u).round();
-        let panel = Rect { x: (self.width / 2.0 - 132.0 * u).round(), y: top, w: 264.0 * u, h: tall * u };
+        // Creative is wider, to take all its tabs.
+        let half = if creative { 161.0 } else { 132.0 };
+        let panel = Rect { x: (self.width / 2.0 - half * u).round(), y: top, w: 2.0 * half * u, h: tall * u };
         self.window(panel);
         self.frame.panel = Some(panel);
         let title = if creative { "SUPPLY DEPOT" } else { "BACKPACK" };
@@ -198,7 +200,7 @@ impl Canvas {
         let hotbar_y = if creative {
             let left = ((self.width - 9.0 * 24.0 * u - 8.0 * 3.0 * u) / 2.0).round();
             for (i, tab) in ItemTab::ALL.into_iter().enumerate() {
-                let r = Rect { x: left - 3.0 * u + i as f32 * 49.8 * u, y: top + 22.0 * u, w: 48.0 * u, h: 15.0 * u };
+                let r = Rect { x: panel.x + (7.0 + i as f32 * 44.0) * u, y: top + 22.0 * u, w: 42.0 * u, h: 15.0 * u };
                 self.button(r, tab.name(), Action::ItemTab(tab));
                 if tab == state.item_tab {
                     self.rect(Rect { y: r.y + r.h, h: 2.0 * u, ..r }, ACCENT);

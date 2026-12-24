@@ -12,9 +12,11 @@ use crate::world::block::{Block, Tool};
 
 mod items;
 mod vehicles;
+mod wake;
 mod weapons;
 pub use items::{asset_name, block_model, sources};
 pub use vehicles::vehicle;
+pub use wake::Wake;
 
 /// The `data[2]` of a vertex textured from the model atlas.
 pub const SKIN_KIND: f32 = 2.0;
@@ -86,6 +88,8 @@ struct Chip {
 #[derive(Default)]
 pub struct Debris {
     chips: Vec<Chip>,
+    /// Waves and spray left on the water.
+    pub wake: Wake,
 }
 
 impl Debris {
@@ -124,6 +128,7 @@ impl Debris {
     }
 
     pub fn update(&mut self, dt: f32, block_at: &impl Fn(IVec3) -> Block) {
+        self.wake.update(dt);
         for chip in &mut self.chips {
             chip.life -= dt;
             chip.velocity.y -= 18.0 * dt;
@@ -139,9 +144,11 @@ impl Debris {
 
     pub fn clear(&mut self) {
         self.chips.clear();
+        self.wake.clear();
     }
 
     pub fn append(&self, out: &mut Vec<FxVertex>, light: Vec3) {
+        self.wake.append(out, light);
         for chip in &self.chips {
             let half = Vec3::splat(chip.size);
             cuboid(out, Mat4::from_translation(chip.position), half, light, |_| chip.color);
@@ -461,9 +468,9 @@ fn grip(out: &mut Vec<FxVertex>, arm: Mat4, light: Vec3, block: Block) {
 
 /// A block as it is held: with its own model if it has one.
 fn cube(out: &mut Vec<FxVertex>, at: Mat4, half: f32, light: Vec3, block: Block) {
-    if block == Block::Chest {
+    if block.is_shaped() {
         let size = Mat4::from_scale(Vec3::splat(half * 2.0)) * Mat4::from_translation(Vec3::new(-0.5, -0.45, -0.5));
-        model::draw_at(out, "blocks/chest", at * size, light);
+        model::draw_at(out, &block_model(block), at * size, light);
     } else {
         textured_cube(out, at, half, light, block);
     }

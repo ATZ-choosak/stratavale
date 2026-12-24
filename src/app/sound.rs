@@ -42,6 +42,7 @@ fn voice(cue: Cue) -> (Sound, f32, f32) {
         Cue::Shot => (Sound::Gun, 1.0, 1.0),
         Cue::Thud => (Sound::Wood, 0.8, 1.5),
         Cue::Eat => (Sound::Eat, 0.7, 1.0),
+        Cue::Chug => (Sound::Thump, 0.3, 0.55),
         Cue::Burn => (Sound::Fizz, 0.8, 1.0),
         Cue::Call(Kind::Pig) => (Sound::Pig, 0.8, 1.0),
         Cue::Call(Kind::Cow) => (Sound::Cow, 0.8, 1.0),

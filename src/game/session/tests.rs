@@ -528,3 +528,136 @@ fn a_chest_keeps_what_is_put_in_and_cannot_be_broken_until_empty() {
     assert_eq!(world.block(spot), Block::Air);
     assert!(s.chests.is_empty());
 }
+
+#[test]
+fn an_egg_hatches_the_animal_it_names() {
+    use crate::game::mobs::Kind;
+    let (mut s, mut world) = standing(Mode::Creative);
+    s.player.pitch = -0.7;
+    s.inventory.slots[0] = Some(Stack { block: Block::DeerEgg, count: 1 });
+    s.inventory.selected = 0;
+    assert!(s.hatch(&world));
+    assert_eq!(s.mobs.list.len(), 1);
+    assert_eq!(s.mobs.list[0].kind, Kind::Deer);
+    assert_eq!(world.block(UNDER), Block::Stone);
+    hold(&mut s, &mut world, Buttons::default(), 0.1);
+}
+
+/// A plank deck of 3 by 3 with a seat, an engine and a screw or wheels.
+fn build(world: &mut Flat, lift: IVec3, wheels: bool) {
+    world.set_block(lift, Block::BuildLift);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            world.set_block(lift + IVec3::new(x, 1, z), Block::Planks);
+        }
+    }
+    world.set_block(lift + IVec3::new(0, 2, 0), Block::DriverSeat);
+    world.set_block(lift + IVec3::new(-1, 2, 0), Block::Engine);
+    if wheels {
+        for z in [-2, 2] {
+            world.set_block(lift + IVec3::new(0, 1, z), Block::DriveWheel);
+        }
+    }
+}
+
+#[test]
+fn a_machine_leaves_the_lift_drives_and_goes_back() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    let lift = IVec3::new(4, 80, 0);
+    build(&mut world, lift, true);
+    s.player.yaw = 0.0;
+    assert!(s.use_lift(lift, &mut world));
+    assert_eq!(s.vehicles.len(), 1);
+    assert_eq!(s.vehicles[0].parts.len(), 13);
+    assert_eq!(world.block(lift + IVec3::Y), Block::Air);
+    // The lift is left behind and the machine can roll off it.
+    hold(&mut s, &mut world, Buttons::default(), 1.0);
+    let start = s.vehicles[0].position;
+    s.inventory.add(Block::CoalOre);
+    s.riding = Some(0);
+    let forward = Input { forward: true, ..Default::default() };
+    for _ in 0..120 {
+        s.update(forward, Buttons::default(), 1.0 / 60.0, &mut world);
+    }
+    assert!(s.vehicles[0].position.x > start.x + 2.0, "{}", s.vehicles[0].position);
+    assert_eq!(s.inventory.count(Block::CoalOre), 0, "the engine burnt it");
+    assert!(s.vehicles[0].fuel > 0.0);
+
+    s.riding = None;
+    s.player.teleport(Vec3::new(0.5, 80.001, 0.5));
+    s.vehicles[0].position.x = lift.x as f32 + 3.3;
+    s.vehicles[0].yaw = 1.5;
+    assert!(s.use_lift(lift, &mut world));
+    assert!(s.vehicles.is_empty());
+    assert_eq!(world.block(lift + IVec3::Y), Block::Planks);
+    let seats = world.0.values().filter(|&&b| b == Block::DriverSeat).count();
+    assert_eq!(seats, 1);
+}
+
+#[test]
+fn a_machine_needs_a_seat() {
+    let (mut s, mut world) = standing(Mode::Creative);
+    let lift = IVec3::new(4, 80, 0);
+    world.set_block(lift, Block::BuildLift);
+    world.set_block(lift + IVec3::Y, Block::Planks);
+    assert!(s.use_lift(lift, &mut world));
+    assert!(s.vehicles.is_empty());
+    assert_eq!(world.block(lift + IVec3::Y), Block::Planks);
+}
+
+/// Water four deep over the stone floor.
+fn pool(world: &mut Flat) {
+    for x in -20..=40 {
+        for z in -12..=12 {
+            for y in 76..80 {
+                world.set_block(IVec3::new(x, y, z), Block::Water);
+            }
+        }
+    }
+}
+
+#[test]
+fn hulls_float_and_engines_outrun_oars() {
+    use crate::game::vehicles::{Part, Vehicle};
+    let (mut s, mut world) = standing(Mode::Creative);
+    pool(&mut world);
+    let at = |x: f32| Vec3::new(x, 82.0, 0.5);
+    s.vehicles = vec![Vehicle::new(Craft::Boat, at(0.5), 0.0), Vehicle::new(Craft::Motorboat, at(0.5), 0.0)];
+    s.vehicles[1].position.z = 6.0;
+    let mut raft = Vehicle::new(Craft::Built, at(0.5), 0.0);
+    raft.position.z = -6.0;
+    for x in -1..=1 {
+        for z in -1..=1 {
+            raft.parts.push(Part { at: Vec3::new(x as f32, 0.5, z as f32), block: Block::Planks });
+        }
+    }
+    let stone = Part { at: Vec3::new(0.0, 0.5, 0.0), block: Block::Stone };
+    let mut rock = Vehicle::new(Craft::Built, at(8.0), 0.0);
+    rock.parts = vec![stone];
+    s.vehicles.push(raft);
+    s.vehicles.push(rock);
+    hold(&mut s, &mut world, Buttons::default(), 6.0);
+    for (i, vehicle) in s.vehicles.iter().take(3).enumerate() {
+        let y = vehicle.position.y;
+        assert!((78.6..80.2).contains(&y), "{i}: {y}");
+    }
+    assert!(s.vehicles[3].position.y < 76.5, "stone sinks");
+
+    let mut run = |index: usize| {
+        let start = s.vehicles[index].position.x;
+        s.riding = Some(index);
+        let forward = Input { forward: true, ..Default::default() };
+        for _ in 0..150 {
+            s.update(forward, Buttons::default(), 1.0 / 60.0, &mut world);
+        }
+        let went = s.vehicles[index].position.x - start;
+        let wakes = !s.splashes.is_empty();
+        s.splashes.clear();
+        s.riding = None;
+        (went, wakes)
+    };
+    let (rowed, wake) = run(0);
+    let (powered, churn) = run(1);
+    assert!(rowed > 4.0 && wake, "{rowed}");
+    assert!(powered > rowed + 3.0 && churn, "{powered} {rowed}");
+}

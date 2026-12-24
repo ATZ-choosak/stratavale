@@ -10,7 +10,7 @@ use glam::{IVec3, Vec3};
 use crate::app::cli::Options;
 use crate::game::mobs::{Kind, Mob};
 use crate::game::sky::{Environment, Weather};
-use crate::game::vehicles::{Craft, Vehicle};
+use crate::game::vehicles::{Craft, Part, Vehicle};
 use crate::game::{CHEST_SLOTS, Hold};
 use crate::game::{Mode, Session, Stack};
 use crate::graphics::fx::Debris;
@@ -66,8 +66,8 @@ fn stage(world: &mut World, session: &mut Session) {
     }
     let at = |dx: i32, dy: i32, dz: i32| IVec3::new(feet.x + dx, floor + dy, feet.z + dz);
     // A pond on the left.
-    for dx in 6..=12 {
-        for dz in -8..=-3 {
+    for dx in 6..=14 {
+        for dz in -9..=-3 {
             changes.push((at(dx, 0, dz), Block::Water));
         }
     }
@@ -90,7 +90,22 @@ fn stage(world: &mut World, session: &mut Session) {
     cart.cargo[0] = Some(Stack { block: Block::Corn, count: 24 });
     cart.cargo[1] = Some(Stack { block: Block::Wood, count: 60 });
     let boat = Vehicle::new(Craft::Boat, at(7, 0, -5).as_vec3() + Vec3::new(0.5, 0.78, 0.5), 1.2);
-    session.vehicles = vec![cart, boat];
+    let motor = Vehicle::new(Craft::Motorboat, at(7, 0, -8).as_vec3() + Vec3::new(0.0, 0.78, 0.5), 0.0);
+    // A built buggy on the terrace.
+    let mut buggy = Vehicle::new(Craft::Built, at(11, 1, 0).as_vec3(), -2.4);
+    for x in [-1.0, 0.0, 1.0] {
+        for z in [-0.5, 0.5] {
+            buggy.parts.push(Part { at: Vec3::new(x, 1.0, z), block: Block::Planks });
+        }
+    }
+    for (x, z) in [(-1.0, -1.5), (-1.0, 1.5), (1.0, -1.5), (1.0, 1.5)] {
+        buggy.parts.push(Part { at: Vec3::new(x, 0.5, z), block: Block::DriveWheel });
+        buggy.parts.push(Part { at: Vec3::new(x, 1.0, z * 0.34), block: Block::Planks });
+    }
+    buggy.parts.push(Part { at: Vec3::new(0.0, 2.0, 0.5), block: Block::DriverSeat });
+    buggy.parts.push(Part { at: Vec3::new(-1.0, 2.0, 0.5), block: Block::Engine });
+    buggy.parts.push(Part { at: Vec3::new(-2.0, 1.0, -0.5), block: Block::Propeller });
+    session.vehicles = vec![cart, boat, motor, buggy];
     let animals = [
         (Kind::Pig, 5, -1),
         (Kind::Cow, 7, 2),
@@ -191,11 +206,28 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
             bolt.age = 0.1;
         }
     }
+    // Sails the boats a moment so their wakes show.
+    let mut debris = Debris::default();
+    if options.demo {
+        let mut splashes = Vec::new();
+        for step in 0..70 {
+            for v in session.vehicles.iter_mut().filter(|v| v.kind.is_boat()) {
+                v.fuel = 1.0;
+                v.drive(1.0, 0.0, if v.kind == Craft::Boat { 2.5 } else { 4.0 }, 1.0 / 60.0, &world, &mut splashes);
+            }
+            for splash in splashes.drain(..) {
+                debris.wake.add(splash);
+            }
+            if step % 2 == 0 {
+                debris.wake.update(1.0 / 30.0);
+            }
+        }
+    }
     let scene = scene::compose(scene::Inputs {
         world: &world,
         session: &session,
         environment: &environment,
-        debris: &Debris::default(),
+        debris: &debris,
         settings: &settings,
         time: 3.0,
         flare: scene::sun_on_lens(
@@ -222,7 +254,9 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
                 "crafting" => Screen::Crafting,
                 "achievements" => Screen::Achievements,
                 "pause" => Screen::Paused,
-                "creative" | "creative-food" | "creative-gear" | "backpack" => Screen::Inventory,
+                "creative" | "creative-food" | "creative-gear" | "creative-build" | "creative-eggs" | "backpack" => {
+                    Screen::Inventory
+                }
                 "hud" => Screen::Playing,
                 "cargo" | "chest" => Screen::Cargo,
                 "dead" => Screen::Dead,
@@ -265,6 +299,8 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
                 item_tab: match name {
                     "creative-food" => ui::ItemTab::Food,
                     "creative-gear" => ui::ItemTab::Gear,
+                    "creative-build" => ui::ItemTab::Build,
+                    "creative-eggs" => ui::ItemTab::Eggs,
                     _ => ui::ItemTab::Blocks,
                 },
                 rebinding: None,

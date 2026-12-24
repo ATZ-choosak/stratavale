@@ -185,6 +185,19 @@ pub enum Block {
     Boat,
     // Added after 2.1.
     Chest,
+    // Added in 2.2: spawn eggs, then boats and parts to build vehicles from.
+    PigEgg,
+    CowEgg,
+    BearEgg,
+    FishEgg,
+    DeerEgg,
+    RabbitEgg,
+    Motorboat,
+    BuildLift,
+    Engine,
+    DriveWheel,
+    Propeller,
+    DriverSeat,
 }
 
 pub use super::crops::{Crop, STAGES};
@@ -257,7 +270,7 @@ pub const GRASS_TOP: [u8; 3] = [108, 128, 72];
 
 impl Block {
     /// All blocks in numeric order, for reading saved games.
-    pub(super) const ALL: [Block; 166] = {
+    pub(super) const ALL: [Block; 178] = {
         use Block::*;
         [
             Air,
@@ -426,11 +439,23 @@ impl Block {
             Cart,
             Boat,
             Chest,
+            PigEgg,
+            CowEgg,
+            BearEgg,
+            FishEgg,
+            DeerEgg,
+            RabbitEgg,
+            Motorboat,
+            BuildLift,
+            Engine,
+            DriveWheel,
+            Propeller,
+            DriverSeat,
         ]
     };
 
     /// Every block a player can hold, in the order the inventory shows them.
-    pub const ITEMS: [Block; 87] = [
+    pub const ITEMS: [Block; 99] = [
         Block::Grass,
         Block::Dirt,
         Block::Stone,
@@ -518,6 +543,18 @@ impl Block {
         Block::Cart,
         Block::Boat,
         Block::Chest,
+        Block::PigEgg,
+        Block::CowEgg,
+        Block::BearEgg,
+        Block::FishEgg,
+        Block::DeerEgg,
+        Block::RabbitEgg,
+        Block::Motorboat,
+        Block::BuildLift,
+        Block::Engine,
+        Block::DriveWheel,
+        Block::Propeller,
+        Block::DriverSeat,
     ];
 
     pub fn from_u8(value: u8) -> Option<Block> {
@@ -621,7 +658,27 @@ impl Block {
                     | Block::WoodWheel
                     | Block::Cart
                     | Block::Boat
+                    | Block::Motorboat
             )
+            || self.is_egg()
+    }
+
+    /// Hatches an animal where it is used.
+    pub fn is_egg(self) -> bool {
+        matches!(
+            self,
+            Block::PigEgg | Block::CowEgg | Block::BearEgg | Block::FishEgg | Block::DeerEgg | Block::RabbitEgg
+        )
+    }
+
+    /// A piece that makes a built vehicle move, or the lift it is built on.
+    pub fn is_part(self) -> bool {
+        matches!(self, Block::BuildLift | Block::Engine | Block::DriveWheel | Block::Propeller | Block::DriverSeat)
+    }
+
+    /// Placed as a model of its own, not as a cube.
+    pub fn is_shaped(self) -> bool {
+        self == Block::Chest || self.is_part()
     }
 
     /// A cut of meat or fish.
@@ -735,7 +792,10 @@ impl Block {
 
     /// Blocks that fully hide the faces behind them and stop light.
     pub fn is_opaque(self) -> bool {
-        !matches!(self, Block::Glass | Block::Cactus | Block::Chest) && self.is_solid() && !self.is_leaves()
+        !matches!(self, Block::Glass | Block::Cactus | Block::Chest)
+            && !self.is_part()
+            && self.is_solid()
+            && !self.is_leaves()
     }
 
     pub fn is_liquid(self) -> bool {
@@ -792,6 +852,18 @@ impl Block {
             Block::Cart => "Cart",
             Block::Boat => "Rowing boat",
             Block::Chest => "Chest",
+            Block::PigEgg => "Pig egg",
+            Block::CowEgg => "Cow egg",
+            Block::BearEgg => "Bear egg",
+            Block::FishEgg => "Fish egg",
+            Block::DeerEgg => "Deer egg",
+            Block::RabbitEgg => "Rabbit egg",
+            Block::Motorboat => "Motor boat",
+            Block::BuildLift => "Build lift",
+            Block::Engine => "Engine",
+            Block::DriveWheel => "Drive wheel",
+            Block::Propeller => "Propeller",
+            Block::DriverSeat => "Driver seat",
             Block::Gunpowder => "Gunpowder",
             Block::Arrow => "Arrow",
             Block::Bullet => "Musket ball",
@@ -842,6 +914,7 @@ impl Block {
             Block::Glass => Some(0.4),
             Block::Wood | Block::Sandstone | Block::Planks | Block::Workbench | Block::AssemblyBench => Some(1.3),
             Block::Chest => Some(1.3),
+            _ if self.is_part() => Some(1.0),
             Block::Stone => Some(1.8),
             Block::Slate => Some(2.5),
             _ => Some(2.8),
@@ -891,6 +964,18 @@ impl Block {
             Block::Cart => ([156, 112, 70], MAT_PLAIN),
             Block::Boat => ([140, 96, 58], MAT_PLAIN),
             Block::Chest => ([156, 108, 62], MAT_PLANKS),
+            Block::PigEgg => ([236, 150, 160], MAT_PLAIN),
+            Block::CowEgg => ([150, 98, 62], MAT_PLAIN),
+            Block::BearEgg => ([92, 62, 46], MAT_PLAIN),
+            Block::FishEgg => ([96, 150, 200], MAT_PLAIN),
+            Block::DeerEgg => ([182, 126, 76], MAT_PLAIN),
+            Block::RabbitEgg => ([206, 196, 182], MAT_PLAIN),
+            Block::Motorboat => ([150, 96, 62], MAT_PLAIN),
+            Block::BuildLift => ([214, 168, 52], MAT_PLAIN),
+            Block::Engine => ([104, 108, 120], MAT_PLAIN),
+            Block::DriveWheel => ([58, 54, 54], MAT_PLAIN),
+            Block::Propeller => ([196, 150, 80], MAT_PLAIN),
+            Block::DriverSeat => ([160, 62, 54], MAT_PLAIN),
             Block::Gunpowder => ([78, 74, 80], MAT_PLAIN),
             Block::Arrow => ([162, 122, 78], MAT_PLAIN),
             Block::Bullet => ([148, 150, 162], MAT_PLAIN),

@@ -17,7 +17,7 @@ const FLY_SPRINT_SPEED: f32 = 36.0;
 const MAX_STEP: f32 = 0.25;
 
 /// The push of flowing water or lava at a point, in blocks per second.
-fn current_at(point: Vec3, block_at: &impl Fn(IVec3) -> Block) -> Vec3 {
+pub(super) fn current_at(point: Vec3, block_at: &impl Fn(IVec3) -> Block) -> Vec3 {
     let cell = point.floor().as_ivec3();
     let Some((fluid, level)) = block_at(cell).fluid() else { return Vec3::ZERO };
     let mut flow = Vec3::ZERO;
