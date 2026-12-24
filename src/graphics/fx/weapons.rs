@@ -1,5 +1,5 @@
-//! The bow and the flintlock musket: their models, and how both arms work
-//! them in first person. Each model is built with +x along the shot and +y up.
+//! The bow and the flintlock musket, and how both arms work them in first
+//! person. Their models are built with +x along the shot and +y up.
 
 use super::*;
 
@@ -29,14 +29,22 @@ const MUZZLE: f32 = 0.9;
 const SUPPORT: Vec3 = Vec3::new(0.34, -0.035, 0.0);
 const TRIGGER_HAND: Vec3 = Vec3::new(-0.11, -0.035, 0.0);
 
-/// Draws boxes within one frame of reference.
-struct Parts<'a> {
-    out: &'a mut Vec<FxVertex>,
-    at: Mat4,
-    light: Vec3,
+/// The lengths the rods of an arm and the string of a bow are built at, to be
+/// stretched to whatever is wanted.
+const FOREARM: f32 = 0.25;
+const BAND: f32 = 0.06;
+const UPPER: f32 = 0.6;
+const FIST: f32 = 0.09;
+const STRING: f32 = 0.5;
+/// Half the width of the fingers as built.
+const HAND_WIDE: f32 = 0.05;
+
+/// Draws boxes into one part of a model.
+struct Parts<'a, 'b> {
+    rig: &'a mut Rig<'b>,
 }
 
-impl Parts<'_> {
+impl Parts<'_, '_> {
     fn add(&mut self, centre: [f32; 3], half: [f32; 3], color: [u8; 3]) {
         self.turned(centre, half, Quat::IDENTITY, color);
     }
@@ -47,17 +55,25 @@ impl Parts<'_> {
     }
 
     fn turned(&mut self, centre: [f32; 3], half: [f32; 3], turn: Quat, color: [u8; 3]) {
-        let at = self.at * Mat4::from_rotation_translation(turn, Vec3::from(centre));
-        cuboid(self.out, at, Vec3::from(half), self.light, |_| color);
+        let at = Mat4::from_rotation_translation(turn, Vec3::from(centre));
+        self.rig.cuboid(at, Vec3::from(half), |_| color);
     }
 
     /// A square rod from one point to another.
     fn rod(&mut self, from: Vec3, to: Vec3, thick: f32, color: [u8; 3]) {
         let along = to - from;
         let turn = Quat::from_rotation_arc(Vec3::Y, along.normalize_or(Vec3::Y));
-        let at = self.at * Mat4::from_rotation_translation(turn, (from + to) * 0.5);
-        cuboid(self.out, at, Vec3::new(thick, along.length() * 0.5, thick), self.light, |_| color);
+        let at = Mat4::from_rotation_translation(turn, (from + to) * 0.5);
+        self.rig.cuboid(at, Vec3::new(thick, along.length() * 0.5, thick), |_| color);
     }
+}
+
+/// Where to put a rod built `length` long on the y axis so that it runs from
+/// one point to another.
+fn stretched(from: Vec3, to: Vec3, length: f32) -> Mat4 {
+    let along = to - from;
+    let turn = Quat::from_rotation_arc(Vec3::Y, along.normalize_or(Vec3::Y));
+    Mat4::from_scale_rotation_translation(Vec3::new(1.0, along.length() / length, 1.0), turn, (from + to) * 0.5)
 }
 
 /// How the parts of the musket stand.
@@ -68,7 +84,10 @@ struct Gun {
     ramrod: Option<f32>,
 }
 
-fn musket(p: &mut Parts, gun: &Gun) {
+fn musket(rig: &mut Rig, at: Mat4, gun: &Gun) {
+    let all = rig.baking();
+    rig.joint("body", at);
+    let mut p = Parts { rig: &mut *rig };
     // An eight-sided barrel: two square bars, one turned over the other.
     let middle = (MUZZLE - 0.04) * 0.5;
     let length = (MUZZLE + 0.04) * 0.5;
@@ -103,23 +122,72 @@ fn musket(p: &mut Parts, gun: &Gun) {
     p.lean([0.055, -0.062, 0.0], [0.005, 0.024, 0.009], 0.45, BRASS);
     p.lean([-0.055, -0.062, 0.0], [0.005, 0.024, 0.009], -0.45, BRASS);
 
-    // The flintlock on the right side: plate, pan, steel and hammer.
+    // The flintlock on the right side: plate, pan and steel.
     p.add([0.0, 0.018, 0.036], [0.085, 0.023, 0.005], STEEL);
     p.add([0.035, 0.038, 0.046], [0.022, 0.006, 0.008], BRASS);
     p.lean([0.055, 0.066, 0.046], [0.007, 0.028, 0.009], -0.25, STEEL_LIGHT);
-    let (tip, lean) =
-        if gun.cocked { (Vec3::new(-0.052, 0.095, 0.046), 0.55) } else { (Vec3::new(0.02, 0.07, 0.046), -0.6) };
-    p.rod(Vec3::new(-0.03, 0.026, 0.044), tip, 0.008, STEEL_DARK);
-    p.lean(tip.into(), [0.018, 0.01, 0.009], lean, STEEL_DARK);
-    p.lean([tip.x + 0.018, tip.y + 0.004, tip.z], [0.008, 0.006, 0.007], lean, FLINT);
+
+    // The hammer, cocked or fallen.
+    let hammers = [
+        ("hammer_cocked", true, Vec3::new(-0.052, 0.095, 0.046), 0.55),
+        ("hammer_down", false, Vec3::new(0.02, 0.07, 0.046), -0.6),
+    ];
+    for (name, cocked, tip, lean) in hammers {
+        if !all && cocked != gun.cocked {
+            continue;
+        }
+        rig.joint(name, at);
+        let mut p = Parts { rig: &mut *rig };
+        p.rod(Vec3::new(-0.03, 0.026, 0.044), tip, 0.008, STEEL_DARK);
+        p.lean(tip.into(), [0.018, 0.01, 0.009], lean, STEEL_DARK);
+        p.lean([tip.x + 0.018, tip.y + 0.004, tip.z], [0.008, 0.006, 0.007], lean, FLINT);
+    }
 
     // The ramrod: in its groove under the barrel, or out over the muzzle.
-    let (from, to) = match gun.ramrod {
-        Some(out) => (Vec3::new(MUZZLE - 0.3 + out, 0.034, 0.0), Vec3::new(MUZZLE + 0.12 + out, 0.034, 0.0)),
-        None => (Vec3::new(0.12, -0.03, 0.0), Vec3::new(MUZZLE - 0.04, -0.03, 0.0)),
-    };
-    p.rod(from, to, 0.007, WOOD_LIGHT);
-    p.rod(to, to + Vec3::X * 0.025, 0.011, BRASS);
+    let rods = [
+        ("ramrod", gun.ramrod.is_none(), Vec3::new(0.12, -0.03, 0.0), Vec3::new(MUZZLE - 0.04, -0.03, 0.0), 0.0),
+        (
+            "ramrod_out",
+            gun.ramrod.is_some(),
+            Vec3::new(MUZZLE - 0.3, 0.034, 0.0),
+            Vec3::new(MUZZLE + 0.12, 0.034, 0.0),
+            gun.ramrod.unwrap_or(0.0),
+        ),
+    ];
+    for (name, shown, from, to, out) in rods {
+        if !all && !shown {
+            continue;
+        }
+        rig.joint(name, at * Mat4::from_translation(Vec3::X * out));
+        let mut p = Parts { rig: &mut *rig };
+        p.rod(from, to, 0.007, WOOD_LIGHT);
+        p.rod(to, to + Vec3::X * 0.025, 0.011, BRASS);
+    }
+}
+
+/// The powder flask and the ball, each about its own centre.
+fn loading_kit(rig: &mut Rig, flask: Option<Mat4>, ball: Option<Mat4>) {
+    if let Some(at) = flask {
+        rig.joint("flask", at);
+        Parts { rig: &mut *rig }.add([0.0, 0.0, 0.0], [0.032, 0.05, 0.022], BRASS);
+    }
+    if let Some(at) = ball {
+        rig.joint("ball", at);
+        Parts { rig: &mut *rig }.add([0.0, 0.0, 0.0], [0.018, 0.018, 0.018], STEEL_LIGHT);
+    }
+}
+
+/// The flash at the muzzle and the spark in the pan, at full size.
+fn flash(rig: &mut Rig, muzzle: Mat4, pan: Mat4) {
+    rig.joint("glow_flash", muzzle);
+    let mut p = Parts { rig: &mut *rig };
+    for (turn, color) in [(0.0, [255, 190, 70]), (0.8, [255, 232, 150])] {
+        let turn = Quat::from_rotation_x(turn);
+        p.turned([0.0, 0.0, 0.0], [0.15, 0.1, 0.014], turn, color);
+        p.turned([-0.03, 0.0, 0.0], [0.09, 0.014, 0.16], turn, color);
+    }
+    rig.joint("glow_spark", pan);
+    Parts { rig }.add([0.0, 0.0, 0.0], [0.025, 0.025, 0.025], [255, 210, 110]);
 }
 
 /// Where the string is drawn to, `draw` 0..1.
@@ -127,41 +195,106 @@ fn nock(draw: f32) -> Vec3 {
     Vec3::new(BRACE - PULL * draw, 0.0, 0.0)
 }
 
-fn arrow_on_string(p: &mut Parts, from: Vec3) {
-    let tip = from + Vec3::X * 0.64;
-    p.rod(from, tip, 0.007, WOOD_LIGHT);
+/// An arrow with its nock at the origin, lying along +x.
+fn arrow_parts(rig: &mut Rig, at: Mat4) {
+    rig.joint("body", at);
+    let mut p = Parts { rig };
+    let tip = Vec3::X * 0.64;
+    p.rod(Vec3::ZERO, tip, 0.007, WOOD_LIGHT);
     p.rod(tip, tip + Vec3::X * 0.03, 0.018, STEEL);
     p.rod(tip + Vec3::X * 0.03, tip + Vec3::X * 0.06, 0.009, STEEL_LIGHT);
     for turn in 0..3 {
         let turn = Quat::from_rotation_x(turn as f32 * std::f32::consts::TAU / 3.0);
-        let centre = from + Vec3::X * 0.07 + turn * Vec3::new(0.0, 0.022, 0.0);
+        let centre = Vec3::X * 0.07 + turn * Vec3::new(0.0, 0.022, 0.0);
         p.turned(centre.into(), [0.05, 0.018, 0.002], turn, FEATHER);
     }
 }
 
+/// A point of an unbent limb, 0 at the grip and 1 at the tip.
+fn limb(side: f32, t: f32) -> Vec3 {
+    // Back toward the archer, then flicking forward at the tip.
+    let curl = (t - 0.8).max(0.0) * 0.22;
+    Vec3::new(-0.09 * t * t + curl, side * (0.07 + t * 0.4), 0.0)
+}
+
+/// How a draw moves a point of the limbs.
+fn flexed(point: Vec3, pull: f32) -> Vec3 {
+    let t = ((point.y.abs() - 0.07) / 0.4).clamp(0.0, 1.0);
+    point - Vec3::new(0.09 * pull * t * t, 0.05 * pull * t * point.y.signum(), 0.0)
+}
+
 /// The bow with its string; the limbs bend further as it is drawn.
-fn bow(p: &mut Parts, draw: f32, string: Vec3) {
+fn bow(rig: &mut Rig, at: Mat4, pull: f32, string: Vec3) {
     const STEPS: usize = 9;
+    rig.joint("grip", at);
+    let mut p = Parts { rig: &mut *rig };
     p.add([0.0, 0.0, 0.0], [0.022, 0.06, 0.024], WRAP);
     for y in [-0.066, 0.066] {
         p.add([0.0, y, 0.0], [0.025, 0.007, 0.027], BRASS);
     }
-    for side in [-1.0, 1.0] {
-        let point = |t: f32| {
-            // Back toward the archer, then flicking forward at the tip.
-            let bend = -(0.09 + 0.09 * draw) * t * t;
-            let curl = (t - 0.8).max(0.0) * 0.22;
-            Vec3::new(bend + curl, side * (0.07 + t * (0.4 - 0.05 * draw)), 0.0)
-        };
-        for i in 0..STEPS {
-            let (a, b) = (point(i as f32 / STEPS as f32), point((i + 1) as f32 / STEPS as f32));
-            let thick = 0.02 - 0.012 * i as f32 / STEPS as f32;
-            p.rod(a, b, thick, if i % 4 == 3 { WOOD_DARK } else { WOOD_LIGHT });
+    if rig.baking() {
+        rig.joint("limbs", at);
+        let mut p = Parts { rig: &mut *rig };
+        for side in [-1.0, 1.0] {
+            for i in 0..STEPS {
+                let (a, b) = (limb(side, i as f32 / STEPS as f32), limb(side, (i + 1) as f32 / STEPS as f32));
+                let thick = 0.02 - 0.012 * i as f32 / STEPS as f32;
+                p.rod(a, b, thick, if i % 4 == 3 { WOOD_DARK } else { WOOD_LIGHT });
+            }
+            p.add(limb(side, 1.0).into(), [0.011, 0.014, 0.011], STEEL_DARK);
         }
-        let end = point(1.0);
-        p.add(end.into(), [0.011, 0.014, 0.011], STEEL_DARK);
-        p.rod(end, string, 0.0035, CORD);
+        rig.joint("string", at);
+        let half = Vec3::Y * STRING * 0.5;
+        Parts { rig }.rod(-half, half, 0.0035, CORD);
+    } else {
+        rig.bent("limbs", at, |p| flexed(p, pull));
+        for side in [-1.0, 1.0] {
+            let tip = flexed(limb(side, 1.0), pull);
+            rig.joint("string", at * stretched(tip, string, STRING));
+        }
     }
+}
+
+/// The rods of one arm: forearm, cuff, sleeve and fist.
+fn arm_parts(rig: &mut Rig, skin: Mat4, cuff: Mat4, sleeve: Mat4, fist: Mat4) {
+    for (name, at, length, thick, color) in [
+        ("skin", skin, FOREARM, 0.042, SKIN),
+        ("cuff", cuff, BAND, 0.062, CUFF),
+        ("sleeve", sleeve, UPPER, 0.072, SLEEVE),
+        ("fist", fist, FIST, 0.045, SKIN),
+    ] {
+        rig.joint(name, at);
+        rig.cuboid(Mat4::IDENTITY, Vec3::new(thick, length * 0.5, thick), |_| color);
+    }
+}
+
+/// Fingers closed round whatever is at the origin.
+fn finger_parts(rig: &mut Rig, at: Mat4) {
+    rig.joint("body", at);
+    let mut p = Parts { rig };
+    let wide = HAND_WIDE;
+    p.add([0.0, -0.018, 0.0], [wide, 0.022, 0.044], SKIN);
+    for i in 0..4 {
+        let along = -wide + wide * (0.25 + 0.5 * i as f32);
+        p.add([along, 0.014, 0.038], [wide * 0.21, 0.022, 0.012], KNUCKLE);
+    }
+    p.add([0.0, 0.02, -0.036], [wide * 0.75, 0.012, 0.012], KNUCKLE);
+}
+
+/// The models here, as built by code.
+pub(super) fn sources() -> Vec<(String, Describe)> {
+    let one = Mat4::IDENTITY;
+    let gun = Gun { cocked: true, ramrod: None };
+    let list: [(&str, Describe); 7] = [
+        ("weapons/musket", Box::new(move |rig| musket(rig, one, &gun))),
+        ("weapons/loading", Box::new(move |rig| loading_kit(rig, Some(one), Some(one)))),
+        ("weapons/flash", Box::new(move |rig| flash(rig, one, one))),
+        ("weapons/bow", Box::new(move |rig| bow(rig, one, 0.0, nock(0.0)))),
+        ("weapons/arrow", Box::new(move |rig| arrow_parts(rig, one))),
+        ("player/reach", Box::new(move |rig| arm_parts(rig, one, one, one, one))),
+        ("player/fingers", Box::new(move |rig| finger_parts(rig, one))),
+    ];
+    list.map(|(name, describe)| (name.to_string(), describe)).into_iter().collect()
 }
 
 /// A bow or musket lying along a tool's handle (+y), for other players' eyes
@@ -170,10 +303,15 @@ pub(super) fn carried(out: &mut Vec<FxVertex>, at: Mat4, light: Vec3, block: Blo
     let upright = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
     if block == Block::Musket {
         let at = at * upright * Mat4::from_rotation_x(std::f32::consts::PI) * Mat4::from_scale(Vec3::splat(0.75));
-        musket(&mut Parts { out, at, light }, &Gun { cocked: true, ramrod: None });
+        model::draw(out, "weapons/musket", light, |rig| musket(rig, at, &Gun { cocked: true, ramrod: None }));
     } else {
-        bow(&mut Parts { out, at, light }, 0.0, nock(0.0));
+        model::draw(out, "weapons/bow", light, |rig| bow(rig, at, 0.0, nock(0.0)));
     }
+}
+
+/// An arrow with its nock at `at`.
+pub(super) fn draw_arrow(out: &mut Vec<FxVertex>, at: Mat4, light: Vec3) {
+    model::draw(out, "weapons/arrow", light, |rig| arrow_parts(rig, at));
 }
 
 /// Where something sits in front of the eye and which way it points.
@@ -212,25 +350,24 @@ fn smooth(from: f32, to: f32, x: f32) -> f32 {
 
 /// A sleeve from the shoulder, a bare forearm and a fist at `hand`.
 fn arm(out: &mut Vec<FxVertex>, light: Vec3, hand: Vec3, shoulder: Vec3) {
-    let mut p = Parts { out, at: Mat4::IDENTITY, light };
     let toward = (shoulder - hand).normalize_or(Vec3::Z);
     let wrist = hand + toward * 0.05;
     let elbow = hand + toward * 0.3;
-    p.rod(wrist, elbow, 0.042, SKIN);
-    p.rod(elbow - toward * 0.04, elbow + toward * 0.02, 0.062, CUFF);
-    p.rod(elbow, shoulder, 0.072, SLEEVE);
-    p.rod(hand - toward * 0.03, hand + toward * 0.06, 0.045, SKIN);
+    model::draw(out, "player/reach", light, |rig| {
+        arm_parts(
+            rig,
+            stretched(wrist, elbow, FOREARM),
+            stretched(elbow - toward * 0.04, elbow + toward * 0.02, BAND),
+            stretched(elbow, shoulder, UPPER),
+            stretched(hand - toward * 0.03, hand + toward * 0.06, FIST),
+        )
+    });
 }
 
-/// Fingers closed round whatever is at `grip`, `up` being across the fist.
-fn fingers(p: &mut Parts, grip: Vec3, wide: f32) {
-    let x = grip.x;
-    p.add([x, grip.y - 0.018, grip.z], [wide, 0.022, 0.044], SKIN);
-    for i in 0..4 {
-        let along = x - wide + wide * (0.25 + 0.5 * i as f32);
-        p.add([along, grip.y + 0.014, grip.z + 0.038], [wide * 0.21, 0.022, 0.012], KNUCKLE);
-    }
-    p.add([x, grip.y + 0.02, grip.z - 0.036], [wide * 0.75, 0.012, 0.012], KNUCKLE);
+/// Fingers closed round `grip` within `at`.
+fn fingers(out: &mut Vec<FxVertex>, light: Vec3, at: Mat4, grip: Vec3, wide: f32) {
+    let at = at * Mat4::from_translation(grip) * Mat4::from_scale(Vec3::new(wide / HAND_WIDE, 1.0, 1.0));
+    model::draw(out, "player/fingers", light, |rig| finger_parts(rig, at));
 }
 
 /// The musket and both arms. `shift` carries the bob and dips of the hand.
@@ -272,29 +409,25 @@ pub(super) fn musket_view(out: &mut Vec<FxVertex>, pose: &Pose, shift: Vec3, lig
         )
     };
     let at = stance.matrix();
-    let mut p = Parts { out: &mut *out, at, light };
-    musket(&mut p, &gun);
+    model::draw(out, "weapons/musket", light, |rig| musket(rig, at, &gun));
     // The powder flask, then a ball, carried to the muzzle.
-    if (0.24..0.38).contains(&t) {
-        p.lean((left + v(-0.03, 0.02, 0.0)).into(), [0.032, 0.05, 0.022], 1.1, BRASS);
-    } else if (0.38..0.44).contains(&t) {
-        p.add((left + v(-0.04, 0.0, 0.02)).into(), [0.018, 0.018, 0.018], STEEL_LIGHT);
-    }
-    fingers(&mut p, TRIGGER_HAND, 0.042);
+    let flask = (0.24..0.38)
+        .contains(&t)
+        .then(|| at * Mat4::from_translation(left + v(-0.03, 0.02, 0.0)) * Mat4::from_rotation_z(1.1));
+    let ball = (0.38..0.44).contains(&t).then(|| at * Mat4::from_translation(left + v(-0.04, 0.0, 0.02)));
+    model::draw(out, "weapons/loading", light, |rig| loading_kit(rig, flask, ball));
+    fingers(out, light, at, TRIGGER_HAND, 0.042);
     if left.distance(SUPPORT) < 0.02 {
-        fingers(&mut p, SUPPORT, 0.06);
+        fingers(out, light, at, SUPPORT, 0.06);
     }
 
     // The flash of powder at pan and muzzle.
     if pose.kick > 0.45 {
-        let size = pose.kick;
-        let mut flash = Parts { out: &mut *out, at, light: Vec3::ONE };
-        for (turn, color) in [(0.0, [255, 190, 70]), (0.8, [255, 232, 150])] {
-            let turn = Quat::from_rotation_x(turn + pose.time * 40.0);
-            flash.turned([MUZZLE + 0.15, 0.034, 0.0], [0.15 * size, 0.1 * size, 0.014], turn, color);
-            flash.turned([MUZZLE + 0.06, 0.034, 0.0], [0.09 * size, 0.014, 0.16 * size], turn, color);
-        }
-        flash.add([0.035, 0.07, 0.06], [0.025 * size; 3], [255, 210, 110]);
+        let size = Mat4::from_scale(Vec3::splat(pose.kick));
+        let mouth =
+            at * Mat4::from_translation(v(MUZZLE + 0.15, 0.034, 0.0)) * Mat4::from_rotation_x(pose.time * 40.0) * size;
+        let pan = at * Mat4::from_translation(v(0.035, 0.07, 0.06)) * size;
+        model::draw(out, "weapons/flash", light, |rig| flash(rig, mouth, pan));
     }
 
     arm(out, light, at.transform_point3(TRIGGER_HAND), v(0.55, -0.85, -0.1) + shift);
@@ -324,14 +457,12 @@ pub(super) fn bow_view(out: &mut Vec<FxVertex>, pose: &Pose, shift: Vec3, light:
     let quiver = (pose.time * 95.0).sin() * 0.025 * pose.recoil * pose.recoil;
     let string = nock(pulled) + Vec3::X * quiver;
     let at = stance.matrix();
-    let mut p = Parts { out: &mut *out, at, light };
-    bow(&mut p, pulled, string);
+    model::draw(out, "weapons/bow", light, |rig| bow(rig, at, pulled, string));
     // The next arrow is set once the string has come to rest.
-    let nocked = pose.nocked && pose.recoil < 0.35;
-    if nocked {
-        arrow_on_string(&mut p, string);
+    if pose.nocked && pose.recoil < 0.35 {
+        draw_arrow(out, at * Mat4::from_translation(string), light);
     }
-    fingers(&mut p, Vec3::ZERO, 0.03);
+    fingers(out, light, at, Vec3::ZERO, 0.03);
 
     arm(out, light, at.transform_point3(v(-0.01, -0.02, 0.0)), v(-0.3, -0.85, -0.3) + shift);
     // The drawing hand comes to the string, and flies back off it.

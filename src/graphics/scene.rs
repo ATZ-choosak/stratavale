@@ -244,8 +244,7 @@ pub fn compose(input: Inputs) -> Scene {
         let at = mob.position.floor().as_ivec3();
         let covered = (at.y + 2..HEIGHT).any(|y| world.block(IVec3::new(at.x, y, at.z)).is_opaque());
         let light = if covered { open_air * 0.45 } else { open_air };
-        let far = mob.position.distance_squared(eye) > 22.0 * 22.0;
-        models::mob(&mut entities, mob, light, time, far);
+        models::mob(&mut entities, mob, light, time);
     }
 
     for (i, v) in session.vehicles.iter().enumerate() {
@@ -261,7 +260,7 @@ pub fn compose(input: Inputs) -> Scene {
             cow.heading = v.yaw;
             cow.walk = v.travel * 4.0;
             cow.gait = (v.speed.abs() / 3.0).min(1.0);
-            models::mob(&mut entities, &cow, light, time, false);
+            models::mob(&mut entities, &cow, light, time);
         }
     }
     for arrow in &session.arrows {

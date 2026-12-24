@@ -1,0 +1,322 @@
+//! Models of things held, dropped and placed, and the first-person arm.
+
+use super::*;
+use crate::graphics::pack;
+use crate::world::block::Crop;
+use crate::world::shapes;
+
+/// The sizes the built-in models are made at; drawing scales them.
+pub(super) const TORCH_LENGTH: f32 = 0.36;
+pub(super) const BUCKET_SIZE: f32 = 0.105;
+pub(super) const MEAT_SIZE: f32 = 0.082;
+const SLEEVE_LENGTH: f32 = 0.3;
+
+/// The part of a file's name that stands for `block`.
+pub fn asset_name(block: Block) -> String {
+    block.name().to_lowercase().replace(' ', "_")
+}
+
+/// The model of a crop at one stage, or of any other block with a shape of its
+/// own.
+pub fn block_model(block: Block) -> String {
+    match block.crop() {
+        Some((crop, stage)) => format!("blocks/{}_{}", crop.name().to_lowercase().replace(' ', "_"), stage + 1),
+        None => format!("blocks/{}", asset_name(block)),
+    }
+}
+
+/// A tool with its grip at `at` and its handle rising along +y, about 0.6
+/// long. The head faces +x.
+fn tool(rig: &mut Rig, at: Mat4, block: Block) {
+    const WOOD: [u8; 3] = [138, 100, 66];
+    const WRAP: [u8; 3] = [74, 52, 38];
+    const CORD: [u8; 3] = [186, 164, 118];
+    let head = block.appearance(0).0;
+    let dark = head.map(|c| (c as f32 * 0.72) as u8);
+    let edge = head.map(|c| (c as f32 * 1.25).min(255.0) as u8);
+    rig.joint("body", at);
+    let mut part = |centre: [f32; 3], half: [f32; 3], lean: f32, color: [u8; 3]| {
+        let at = at * Mat4::from_translation(Vec3::from(centre)) * Mat4::from_rotation_z(lean);
+        rig.cuboid(at, Vec3::from(half), |_| color);
+    };
+    if block == Block::Stick {
+        part([0.0, 0.12, 0.0], [0.017, 0.24, 0.017], 0.0, WOOD);
+        return;
+    }
+    let Some((tool, _)) = block.tool() else { return };
+    if tool == Tool::Can {
+        // A tin can carried by the handle over its top.
+        part([0.0, 0.02, 0.0], [0.11, 0.016, 0.02], 0.0, WRAP);
+        for x in [-0.095, 0.095] {
+            part([x, -0.03, 0.0], [0.014, 0.05, 0.016], 0.0, dark);
+        }
+        part([0.0, -0.17, 0.0], [0.11, 0.095, 0.075], 0.0, head);
+        part([0.0, -0.08, 0.0], [0.116, 0.014, 0.08], 0.0, edge);
+        part([0.0, -0.255, 0.0], [0.116, 0.014, 0.08], 0.0, dark);
+        part([0.17, -0.14, 0.0], [0.1, 0.018, 0.018], 0.62, dark);
+        part([0.255, -0.078, 0.0], [0.02, 0.04, 0.04], 0.62, edge);
+        return;
+    }
+    part([0.0, 0.13, 0.0], [0.021, 0.3, 0.023], 0.0, WOOD);
+    part([0.0, -0.18, 0.0], [0.028, 0.022, 0.03], 0.0, WRAP);
+    for y in [-0.07, -0.02, 0.03] {
+        part([0.0, y, 0.0], [0.026, 0.018, 0.028], 0.0, WRAP);
+    }
+    for y in [0.335, 0.362] {
+        part([0.0, y, 0.0], [0.028, 0.008, 0.03], 0.0, CORD);
+    }
+    match tool {
+        Tool::Pick => {
+            part([0.0, 0.41, 0.0], [0.04, 0.036, 0.034], 0.0, dark);
+            for side in [-1.0, 1.0] {
+                part([side * 0.085, 0.412, 0.0], [0.055, 0.028, 0.024], -side * 0.16, head);
+                part([side * 0.17, 0.385, 0.0], [0.045, 0.021, 0.018], -side * 0.42, head);
+                part([side * 0.232, 0.346, 0.0], [0.035, 0.012, 0.011], -side * 0.65, edge);
+            }
+        }
+        Tool::Axe => {
+            part([0.0, 0.39, 0.0], [0.038, 0.062, 0.034], 0.0, dark);
+            part([0.07, 0.39, 0.0], [0.04, 0.055, 0.022], 0.0, head);
+            part([0.128, 0.385, 0.0], [0.028, 0.092, 0.017], 0.0, head);
+            part([0.165, 0.38, 0.0], [0.012, 0.11, 0.009], 0.0, edge);
+            part([-0.052, 0.39, 0.0], [0.022, 0.032, 0.028], 0.0, dark);
+        }
+        Tool::Hoe => {
+            part([0.0, 0.41, 0.0], [0.034, 0.03, 0.032], 0.0, dark);
+            part([0.075, 0.42, 0.0], [0.055, 0.016, 0.018], 0.0, head);
+            part([0.14, 0.37, 0.0], [0.015, 0.062, 0.075], 0.18, head);
+            part([0.154, 0.305, 0.0], [0.01, 0.016, 0.077], 0.18, edge);
+        }
+        Tool::Can | Tool::Bow | Tool::Gun => {}
+    }
+}
+
+/// A stick standing on `at`, with a flame that keeps its own light.
+fn torch(rig: &mut Rig, at: Mat4) {
+    let length = TORCH_LENGTH;
+    let w = length * 0.075;
+    rig.joint("body", at);
+    rig.boxed(at, [0.0, length * 0.4, 0.0], [w, length * 0.4, w], [146, 104, 64]);
+    rig.boxed(at, [0.0, length * 0.8, 0.0], [w * 1.25, length * 0.06, w * 1.25], [70, 46, 34]);
+    rig.joint("glow", at);
+    rig.boxed(at, [0.0, length * 0.93, 0.0], [w * 1.15, length * 0.1, w * 1.15], [255, 160, 44]);
+    rig.boxed(at, [0.0, length * 1.06, 0.0], [w * 0.65, length * 0.07, w * 0.65], [255, 232, 140]);
+}
+
+/// A pail standing on `at`: a floor, four walls, what is in it and a handle.
+fn bucket(rig: &mut Rig, at: Mat4, block: Block) {
+    const METAL: [u8; 3] = [176, 186, 200];
+    const DARK: [u8; 3] = [122, 132, 148];
+    const RIM: [u8; 3] = [218, 224, 234];
+    let (s, thin) = (BUCKET_SIZE, BUCKET_SIZE * 0.12);
+    rig.joint("body", at);
+    rig.boxed(at, [0.0, thin, 0.0], [s * 0.66, thin, s * 0.66], DARK);
+    // Two rows of walls, the upper one wider.
+    for (y, r) in [(s * 0.5, s * 0.72), (s * 1.15, s * 0.82)] {
+        let half = s * 0.34;
+        rig.boxed(at, [r, y, 0.0], [thin, half, r], METAL);
+        rig.boxed(at, [-r, y, 0.0], [thin, half, r], METAL);
+        rig.boxed(at, [0.0, y, r], [r, half, thin], DARK);
+        rig.boxed(at, [0.0, y, -r], [r, half, thin], DARK);
+    }
+    let r = s * 0.9;
+    for (x, z, hx, hz) in [(r, 0.0, thin, r), (-r, 0.0, thin, r), (0.0, r, r, thin), (0.0, -r, r, thin)] {
+        rig.boxed(at, [x, s * 1.52, z], [hx, thin * 0.7, hz], RIM);
+    }
+    for side in [-1.0, 1.0] {
+        rig.boxed(at, [side * r, s * 1.85, 0.0], [thin * 0.5, s * 0.34, thin * 0.5], DARK);
+    }
+    rig.boxed(at, [0.0, s * 2.18, 0.0], [r, thin * 0.5, thin * 0.5], DARK);
+    let inside = match block {
+        Block::WaterBucket => Some(("water", [64, 140, 230])),
+        Block::LavaBucket => Some(("glow", [250, 122, 28])),
+        _ => None,
+    };
+    if let Some((name, color)) = inside {
+        rig.joint(name, at);
+        rig.boxed(at, [0.0, s * 1.3, 0.0], [s * 0.76, thin * 0.5, s * 0.76], color);
+    }
+}
+
+/// A joint on the bone, standing on the bottom of the bone, or a fish centred
+/// on `at`.
+fn meat(rig: &mut Rig, at: Mat4, block: Block) {
+    let s = MEAT_SIZE;
+    let color = block.appearance(0).0;
+    rig.joint("body", at);
+    if block == Block::RawFish {
+        rig.boxed(at, [0.0, 0.0, 0.0], [s * 1.1, s * 0.45, s * 0.28], color);
+        rig.boxed(at, [s * 1.35, 0.0, 0.0], [s * 0.3, s * 0.55, s * 0.08], [236, 190, 170]);
+        rig.boxed(at, [-s * 0.75, s * 0.12, s * 0.29], [s * 0.1, s * 0.1, 0.004], [30, 24, 30]);
+        return;
+    }
+    let bone = [250, 244, 228];
+    rig.boxed(at, [0.0, s * 0.1, 0.0], [s * 0.15, s * 0.6, s * 0.15], bone);
+    rig.boxed(at, [0.0, s * 1.3, 0.0], [s * 0.72, s * 0.65, s * 0.55], color);
+    rig.boxed(at, [0.0, s * 1.55, 0.0], [s * 0.75, s * 0.1, s * 0.58], [244, 214, 200]);
+    rig.boxed(at, [0.0, s * 2.12, 0.0], [s * 0.15, s * 0.2, s * 0.15], bone);
+    rig.boxed(at, [0.0, s * 2.4, 0.0], [s * 0.27, s * 0.13, s * 0.2], bone);
+}
+
+fn material(rig: &mut Rig, at: Mat4, block: Block) {
+    rig.joint("body", at);
+    rig.boxed(at, [0.0, 0.0, 0.0], [0.085, 0.028, 0.045], block.appearance(0).0);
+}
+
+/// The first-person arm: `hand` carries the forearm, `sleeve` is stretched to
+/// the shoulder.
+fn arm(rig: &mut Rig, hand: Mat4, sleeve: Mat4) {
+    const SLEEVE: [u8; 3] = [92, 98, 66];
+    const STITCH: [u8; 3] = [64, 68, 46];
+    const CUFF: [u8; 3] = [112, 78, 50];
+    const SKIN: [u8; 3] = [186, 136, 102];
+    rig.joint("sleeve", sleeve);
+    rig.cuboid(Mat4::IDENTITY, Vec3::new(0.088, 0.085, SLEEVE_LENGTH * 0.5), |_| SLEEVE);
+    rig.joint("hand", hand);
+    for (y, z, size, color) in [
+        (-0.06, 0.215, [0.186, 0.18, 0.07], STITCH),
+        (-0.06, 0.17, [0.172, 0.164, 0.05], CUFF),
+        (-0.062, -0.005, [0.148, 0.138, 0.33], SKIN),
+    ] {
+        let at = hand * Mat4::from_translation(Vec3::new(0.0, y, z));
+        rig.cuboid(at, Vec3::from(size) * 0.5, |_| color);
+    }
+}
+
+/// Fingers round the front of a handle and a thumb over them.
+fn closed_hand(rig: &mut Rig, at: Mat4) {
+    rig.joint("body", at);
+    rig.boxed(at, [-0.012, -0.028, -0.17], [0.078, 0.05, 0.028], [176, 126, 94]);
+    rig.boxed(at, [-0.07, 0.012, -0.135], [0.024, 0.024, 0.05], [192, 142, 108]);
+}
+
+pub(super) fn draw_arm(out: &mut Vec<FxVertex>, at: Mat4, light: Vec3, shoulder: Vec3) {
+    let elbow = at.transform_point3(Vec3::new(0.0, -0.06, 0.2));
+    let along = shoulder - elbow;
+    let sleeve = Mat4::from_translation(elbow + along * 0.5)
+        * Mat4::from_quat(Quat::from_rotation_arc(Vec3::Z, along.normalize_or(Vec3::Z)))
+        * Mat4::from_scale(Vec3::new(1.0, 1.0, (along.length() + 0.06) / SLEEVE_LENGTH));
+    model::draw(out, "player/arm", light, |rig| arm(rig, at, sleeve));
+}
+
+/// A box of a plant, painted from the cactus picture if it is cactus.
+fn plant_part(rig: &mut Rig, part: &shapes::Part, color: [u8; 3]) {
+    let (lo, hi) = (Vec3::from(part.lo), Vec3::from(part.hi));
+    let (centre, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+    let cactus = color == shapes::CACTUS;
+    rig.cuboid(Mat4::from_translation(centre), half, |p| {
+        if cactus {
+            let p = p + centre;
+            let layer = pack::layer(Block::Cactus, 0).unwrap_or_default();
+            let n = pack::SIZE as f32;
+            let across = ((p.x + p.z) * n).floor().rem_euclid(n) as usize;
+            let down = ((1.0 - p.y) * n).floor().rem_euclid(n) as usize;
+            let [r, g, b, _] = pack::get().face(layer, across, down);
+            [r, g, b]
+        } else {
+            color
+        }
+    });
+}
+
+fn crop(rig: &mut Rig, crop: Crop, stage: u8) {
+    let mut swaying = 0;
+    for part in shapes::crop(crop, stage, 12345) {
+        // Each swaying box is a part of its own, so its own top moves.
+        if part.sways {
+            rig.joint(&format!("sway{swaying}"), Mat4::IDENTITY);
+            swaying += 1;
+        } else {
+            rig.joint("body", Mat4::IDENTITY);
+        }
+        plant_part(rig, &part, part.color);
+    }
+}
+
+/// The cactus in pieces, which the world puts together as each one needs.
+fn cactus(rig: &mut Rig) {
+    for (name, parts) in shapes::cactus() {
+        rig.joint(name, Mat4::IDENTITY);
+        for part in parts {
+            plant_part(rig, &part, part.color);
+        }
+    }
+}
+
+fn chest(rig: &mut Rig) {
+    const PLANK: [u8; 3] = [160, 112, 64];
+    const SEAM: [u8; 3] = [96, 64, 38];
+    const POST: [u8; 3] = [104, 70, 42];
+    const IRON: [u8; 3] = [78, 80, 92];
+    const STUD: [u8; 3] = [168, 172, 184];
+    const BRASS: [u8; 3] = [216, 176, 82];
+    let at = Mat4::from_translation(Vec3::new(0.5, 0.0, 0.5));
+    rig.joint("body", at);
+    // Boards with dark seams between them; the lid's run a shade lighter.
+    let boards = |middle: f32, lift: u8| {
+        move |p: Vec3| {
+            let seam = ((p.y + middle) * 32.0).floor() as i32 % 6 == 0;
+            let color = if seam { SEAM } else { PLANK };
+            color.map(|c| c.saturating_add(lift))
+        }
+    };
+    for (middle, half, lift) in [(0.29, Vec3::new(0.43, 0.29, 0.43), 0), (0.74, Vec3::new(0.44, 0.13, 0.44), 12)] {
+        rig.cuboid(at * Mat4::from_translation(Vec3::Y * middle), half, boards(middle, lift));
+    }
+    rig.boxed(at, [0.0, 0.595, 0.0], [0.41, 0.015, 0.41], [44, 30, 20]);
+    for x in [-0.42, 0.42] {
+        for z in [-0.42, 0.42] {
+            rig.boxed(at, [x, 0.29, z], [0.035, 0.292, 0.035], POST);
+            rig.boxed(at, [x, 0.74, z], [0.04, 0.133, 0.04], IRON);
+        }
+    }
+    // Two iron straps over the lid and a catch on every side.
+    for x in [-0.24, 0.24] {
+        rig.boxed(at, [x, 0.745, 0.0], [0.035, 0.132, 0.447], IRON);
+        rig.boxed(at, [x, 0.878, 0.0], [0.018, 0.006, 0.018], STUD);
+    }
+    for quarter in 0..4 {
+        let side = at * Mat4::from_rotation_y(quarter as f32 * std::f32::consts::FRAC_PI_2);
+        rig.boxed(side, [0.0, 0.6, 0.45], [0.075, 0.095, 0.014], BRASS);
+        rig.boxed(side, [0.0, 0.58, 0.466], [0.018, 0.03, 0.004], [52, 36, 22]);
+    }
+}
+
+/// Every model of this file and its neighbours, as built by code.
+pub fn sources() -> Vec<(String, Describe)> {
+    let one = Mat4::IDENTITY;
+    let mut list: Vec<(String, Describe)> = Vec::new();
+    for block in Block::ITEMS {
+        let name = format!("items/{}", asset_name(block));
+        let held = |describe: Describe| (name.clone(), describe);
+        if block == Block::Stick || block.tool().is_some_and(|(t, _)| !matches!(t, Tool::Bow | Tool::Gun)) {
+            list.push(held(Box::new(move |rig| tool(rig, one, block))));
+        } else if block.is_bucket() {
+            list.push(held(Box::new(move |rig| bucket(rig, one, block))));
+        } else if block.is_meat() {
+            list.push(held(Box::new(move |rig| meat(rig, one, block))));
+        } else if block.is_material() {
+            list.push(held(Box::new(move |rig| material(rig, one, block))));
+        }
+    }
+    list.push(("items/torch".to_string(), Box::new(move |rig| torch(rig, one))));
+    // As it stands in the world, filling its cell from the lower corner.
+    let middle = Mat4::from_translation(Vec3::new(0.5, 0.0, 0.5)) * Mat4::from_scale(Vec3::splat(0.66 / 0.4));
+    list.push(("blocks/torch".to_string(), Box::new(move |rig| torch(rig, middle))));
+    list.push(("blocks/cactus".to_string(), Box::new(cactus)));
+    list.push(("blocks/chest".to_string(), Box::new(chest)));
+    for &kind in Crop::ALL {
+        for stage in 0..crate::world::block::STAGES {
+            list.push((block_model(kind.block(stage)), Box::new(move |rig| crop(rig, kind, stage))));
+        }
+    }
+    list.push(("player/arm".to_string(), Box::new(move |rig| arm(rig, one, one))));
+    list.push(("player/grip".to_string(), Box::new(move |rig| closed_hand(rig, one))));
+    list.extend(weapons::sources());
+    list.extend(vehicles::sources());
+    list
+}
+
+pub(super) fn draw_grip(out: &mut Vec<FxVertex>, at: Mat4, light: Vec3) {
+    model::draw(out, "player/grip", light, |rig| closed_hand(rig, at));
+}

@@ -1,0 +1,3 @@
+newmtl bear_meat
+Kd 1 1 1
+map_Kd bear_meat.png

@@ -1,0 +1,3 @@
+newmtl smoked_meat
+Kd 1 1 1
+map_Kd smoked_meat.png

@@ -84,6 +84,11 @@ impl Session {
 
     pub(super) fn remove(&mut self, p: IVec3, terrain: &mut impl Terrain) -> bool {
         let block = terrain.block(p);
+        // What is inside would be lost with it.
+        if block == Block::Chest && !self.clear_chest(p) {
+            self.say("Empty the chest first".into());
+            return false;
+        }
         // Picking a ripe plant that fruits again leaves it standing.
         let again =
             block.crop().filter(|&(crop, stage)| self.mode == Mode::Survival && stage + 1 == STAGES && crop.regrows());
@@ -233,11 +238,22 @@ impl Session {
         let fresh = held && !std::mem::replace(&mut self.placing_held, held);
         self.placing_held = held;
         // Right click on a station opens it, unless crouching to build on it.
-        if fresh && !self.sneaking && self.target(terrain).is_some_and(|hit| terrain.block(hit.block).is_station()) {
-            self.open_station = true;
-            // Nothing more happens until the button is let go.
-            self.place_wait = f32::INFINITY;
-            return;
+        // A chest opens the same way.
+        if fresh
+            && !self.sneaking
+            && let Some(hit) = self.target(terrain)
+        {
+            let block = terrain.block(hit.block);
+            if block == Block::Chest {
+                self.open_chest(hit.block);
+            } else if block.is_station() {
+                self.open_station = true;
+            }
+            if block == Block::Chest || block.is_station() {
+                // Nothing more happens until the button is let go.
+                self.place_wait = f32::INFINITY;
+                return;
+            }
         }
         // Letting go lifts any wait left from a station or a bad season.
         if !held {

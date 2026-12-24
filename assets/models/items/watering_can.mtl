@@ -1,0 +1,3 @@
+newmtl watering_can
+Kd 1 1 1
+map_Kd watering_can.png

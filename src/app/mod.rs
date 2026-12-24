@@ -34,6 +34,7 @@ use crate::graphics::scene;
 use crate::storage::keys::Bind;
 use crate::storage::save::{self, Store, WorldMeta};
 use crate::storage::settings::{Setting, Settings};
+use crate::ui::ItemTab;
 use crate::ui::{self, Action, CraftView, CreateForm, Drag, Field, Screen, UiState, WORLDS_PER_PAGE};
 use crate::world::chunk::HEIGHT;
 use crate::world::worldgen::{Biome, TERRAIN};
@@ -104,6 +105,8 @@ struct App {
     frame: Option<ui::Frame>,
     dragging: Option<Drag>,
     craft: CraftView,
+    /// The tab of the creative catalogue last looked at.
+    item_tab: ItemTab,
     /// Time not yet turned into game steps.
     owed: f32,
     /// Where the player stood before the latest step, to draw in between.
@@ -177,6 +180,7 @@ impl App {
             frame: None,
             dragging: None,
             craft: CraftView::default(),
+            item_tab: ItemTab::default(),
             owed: 0.0,
             previous: spawn,
             rebinding: None,

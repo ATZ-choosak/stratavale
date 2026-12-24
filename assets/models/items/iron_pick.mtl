@@ -1,0 +1,3 @@
+newmtl iron_pick
+Kd 1 1 1
+map_Kd iron_pick.png

@@ -1,7 +1,7 @@
 //! Making buffers, textures, bind groups and pipelines.
 
 use super::*;
-use crate::graphics::pack;
+use crate::graphics::{model, pack};
 
 pub(super) fn upload(device: &wgpu::Device, mesh: &MeshData) -> Option<GpuMesh> {
     if mesh.indices.is_empty() {
@@ -174,6 +174,24 @@ pub(super) fn build(device: &wgpu::Device, shader: &wgpu::ShaderModule, recipe: 
         multiview_mask: None,
         cache: None,
     })
+}
+
+/// The model atlas, always read at full size.
+pub(super) fn model_skins(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let library = model::get();
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+    let skins = texture(device, library.width, library.height, wgpu::TextureFormat::Rgba8Unorm, usage);
+    queue.write_texture(
+        skins.as_image_copy(),
+        &library.pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(library.width * 4),
+            rows_per_image: Some(library.height),
+        },
+        skins.size(),
+    );
+    skins.create_view(&Default::default())
 }
 
 /// The baked surface tiles with their smaller copies. Near ones stay sharp

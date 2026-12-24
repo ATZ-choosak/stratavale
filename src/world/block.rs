@@ -183,6 +183,8 @@ pub enum Block {
     WoodWheel,
     Cart,
     Boat,
+    // Added after 2.1.
+    Chest,
 }
 
 pub use super::crops::{Crop, STAGES};
@@ -255,7 +257,7 @@ pub const GRASS_TOP: [u8; 3] = [108, 128, 72];
 
 impl Block {
     /// All blocks in numeric order, for reading saved games.
-    pub(super) const ALL: [Block; 165] = {
+    pub(super) const ALL: [Block; 166] = {
         use Block::*;
         [
             Air,
@@ -423,11 +425,12 @@ impl Block {
             WoodWheel,
             Cart,
             Boat,
+            Chest,
         ]
     };
 
     /// Every block a player can hold, in the order the inventory shows them.
-    pub const ITEMS: [Block; 86] = [
+    pub const ITEMS: [Block; 87] = [
         Block::Grass,
         Block::Dirt,
         Block::Stone,
@@ -514,6 +517,7 @@ impl Block {
         Block::WoodWheel,
         Block::Cart,
         Block::Boat,
+        Block::Chest,
     ];
 
     pub fn from_u8(value: u8) -> Option<Block> {
@@ -693,7 +697,8 @@ impl Block {
 
     /// How many times faster than a bare hand `held` breaks this block.
     pub fn speed_with(self, held: Option<Block>) -> f32 {
-        let wooden = matches!(self, Block::Wood | Block::Planks | Block::Workbench | Block::AssemblyBench);
+        let wooden =
+            matches!(self, Block::Wood | Block::Planks | Block::Workbench | Block::AssemblyBench | Block::Chest);
         match held.and_then(Block::tool) {
             Some((Tool::Pick, tier)) if self.required_pick() > 0 => 1.0 + tier as f32 * 1.2,
             Some((Tool::Axe, tier)) if wooden => 1.0 + tier as f32 * 1.2,
@@ -730,7 +735,7 @@ impl Block {
 
     /// Blocks that fully hide the faces behind them and stop light.
     pub fn is_opaque(self) -> bool {
-        !matches!(self, Block::Glass | Block::Cactus) && self.is_solid() && !self.is_leaves()
+        !matches!(self, Block::Glass | Block::Cactus | Block::Chest) && self.is_solid() && !self.is_leaves()
     }
 
     pub fn is_liquid(self) -> bool {
@@ -786,6 +791,7 @@ impl Block {
             Block::WoodWheel => "Wooden wheel",
             Block::Cart => "Cart",
             Block::Boat => "Rowing boat",
+            Block::Chest => "Chest",
             Block::Gunpowder => "Gunpowder",
             Block::Arrow => "Arrow",
             Block::Bullet => "Musket ball",
@@ -835,6 +841,7 @@ impl Block {
             _ if self.soil().is_some() => Some(0.6),
             Block::Glass => Some(0.4),
             Block::Wood | Block::Sandstone | Block::Planks | Block::Workbench | Block::AssemblyBench => Some(1.3),
+            Block::Chest => Some(1.3),
             Block::Stone => Some(1.8),
             Block::Slate => Some(2.5),
             _ => Some(2.8),
@@ -883,6 +890,7 @@ impl Block {
             Block::WoodWheel => ([150, 108, 68], MAT_PLAIN),
             Block::Cart => ([156, 112, 70], MAT_PLAIN),
             Block::Boat => ([140, 96, 58], MAT_PLAIN),
+            Block::Chest => ([156, 108, 62], MAT_PLANKS),
             Block::Gunpowder => ([78, 74, 80], MAT_PLAIN),
             Block::Arrow => ([162, 122, 78], MAT_PLAIN),
             Block::Bullet => ([148, 150, 162], MAT_PLAIN),

@@ -40,6 +40,9 @@ impl App {
         meta.selected = session.inventory.selected;
         meta.slots = session.inventory.slots.iter().enumerate().filter_map(|(i, s)| s.map(|s| (i, s))).collect();
         meta.vehicles = session.vehicles.clone();
+        meta.chests =
+            session.chests.iter().filter(|(_, c)| c.iter().any(Option::is_some)).map(|(&p, &c)| (p, c)).collect();
+        meta.chests.sort_by_key(|(p, _)| p.to_array());
         let edits: Vec<_> = self.world.edits().collect();
         self.message = match self.store.write(dir, &meta, &edits) {
             Ok(()) => String::new(),
@@ -78,6 +81,7 @@ impl App {
             session.respawn(self.spawn);
         }
         session.vehicles = meta.vehicles;
+        session.chests = meta.chests.into_iter().collect();
         session.heat = meta.heat;
         session.can_water = meta.water;
         session.progress.goals = meta.goals;

@@ -307,6 +307,9 @@ pub fn drawn_face(block: Block, face_y: i32, x: usize, row: usize) -> [u8; 4] {
     let (px, py) = (x as i32, (TEXELS - 1 - row) as i32);
     let side = face_y == 0;
     let solid = |[r, g, b]: [u8; 3]| [r, g, b, 255];
+    if block == Block::Chest {
+        return solid(chest(px, py, side, color));
+    }
     match material {
         MAT_GLOW => solid(scale(color, 0.95 + 0.2 * hash3(px / 2, py / 2, 3))),
         MAT_FURNACE if side && (4..=11).contains(&px) && (2..=7).contains(&py) => {
@@ -330,6 +333,19 @@ pub fn drawn_face(block: Block, face_y: i32, x: usize, row: usize) -> [u8; 4] {
         },
         _ => solid(surface(material, px, py, side, color)),
     }
+}
+
+/// Planks in a dark frame with iron straps, and a brass catch on the sides.
+fn chest(px: i32, py: i32, side: bool, color: [u8; 3]) -> [u8; 3] {
+    let frame = px == 0 || px == 15 || py == 0 || py == 15 || (side && py == 10);
+    if side && (6..=9).contains(&px) && (8..=12).contains(&py) {
+        let hole = (px == 7 || px == 8) && py <= 10;
+        return if hole { [50, 36, 22] } else { [212, 172, 80] };
+    }
+    if px == 3 || px == 12 {
+        return [84, 86, 96];
+    }
+    if frame { scale(color, 0.55) } else { surface(MAT_PLANKS, px, py, side, color) }
 }
 
 /// Colour of one cell of a cube face, for icons and held blocks. `face_y` is

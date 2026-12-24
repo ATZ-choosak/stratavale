@@ -1,7 +1,6 @@
 //! Building, driving, loading and mending carts and boats.
 
 use super::*;
-use crate::game::SLOTS;
 use crate::game::terrain::raycast_until;
 use crate::game::vehicles::{Craft, FODDER_REACH, Vehicle};
 
@@ -81,7 +80,7 @@ impl Session {
                 }
                 self.cues.push((Cue::Place(Block::Planks), None));
             } else if self.sneaking {
-                self.hold_open = Some(index);
+                self.hold_open = Some(Hold::Vehicle(index));
                 self.open_hold = true;
             } else if !self.hitch(index) && self.riding.is_none() {
                 self.riding = Some(index);
@@ -227,47 +226,5 @@ impl Session {
             .find(|&p| free(p) && terrain.block((p - Vec3::Y * 0.1).floor().as_ivec3()).is_solid());
         let (_, height) = vehicle.kind.size();
         self.player.teleport(spot.unwrap_or(at + Vec3::Y * height));
-    }
-
-    /// The stack in a pack slot, or past those in the open hold.
-    pub fn stack(&self, slot: usize) -> Option<Stack> {
-        match slot.checked_sub(SLOTS) {
-            None => self.inventory.slots[slot],
-            Some(i) => self.hold_open.and_then(|v| self.vehicles.get(v)).and_then(|v| v.cargo[i]),
-        }
-    }
-
-    pub(super) fn stack_mut(&mut self, slot: usize) -> Option<&mut Option<Stack>> {
-        match slot.checked_sub(SLOTS) {
-            None => self.inventory.slots.get_mut(slot),
-            Some(i) => {
-                let vehicle = self.vehicles.get_mut(self.hold_open?)?;
-                vehicle.cargo[..vehicle.kind.holds()].get_mut(i)
-            }
-        }
-    }
-
-    /// Drags between pack and hold: like stacks merge, others change places.
-    pub(super) fn move_stack(&mut self, from: usize, to: usize) {
-        if from < SLOTS && to < SLOTS {
-            self.inventory.move_slot(from, to);
-            return;
-        }
-        if from == to || self.stack_mut(to).is_none() {
-            return;
-        }
-        let (Some(a), b) = (self.stack(from), self.stack(to)) else { return };
-        let (left, right) = match b {
-            Some(b) if b.block == a.block && b.count + a.count <= 999 => {
-                (None, Some(Stack { block: a.block, count: a.count + b.count }))
-            }
-            _ => (b, Some(a)),
-        };
-        if let Some(slot) = self.stack_mut(from) {
-            *slot = left;
-        }
-        if let Some(slot) = self.stack_mut(to) {
-            *slot = right;
-        }
     }
 }

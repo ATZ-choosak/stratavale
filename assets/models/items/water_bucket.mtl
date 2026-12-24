@@ -1,0 +1,3 @@
+newmtl water_bucket
+Kd 1 1 1
+map_Kd water_bucket.png

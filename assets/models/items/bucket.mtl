@@ -1,0 +1,3 @@
+newmtl bucket
+Kd 1 1 1
+map_Kd bucket.png

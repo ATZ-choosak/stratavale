@@ -1,0 +1,3 @@
+newmtl lava_bucket
+Kd 1 1 1
+map_Kd lava_bucket.png

@@ -45,6 +45,22 @@ fn main() -> ExitCode {
     if let Some(folder) = graphics::pack::find_folder() {
         graphics::pack::load(&folder);
     }
+    // After the pictures, which some models are painted from.
+    if let Some(folder) = &options.models {
+        return match graphics::model::export(folder) {
+            Ok(written) => {
+                println!("wrote {written} models into {}", folder.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some(folder) = graphics::model::find_folder() {
+        graphics::model::load(&folder);
+    }
     let result = match options.screenshot.clone() {
         Some(path) => screenshot::capture(&options, &path),
         None if options.bench => bench::run(&options),

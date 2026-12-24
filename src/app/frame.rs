@@ -152,6 +152,7 @@ impl App {
             crosshair: self.perspective != scene::Perspective::Front,
             message: &self.message,
             craft: self.craft,
+            item_tab: self.item_tab,
             missing_pick: self.session.missing_pick(&self.world),
         };
         let interface = ui::draw(&state, graphics.config.width, graphics.config.height);

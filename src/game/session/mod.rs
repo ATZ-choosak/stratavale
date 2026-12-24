@@ -1,5 +1,7 @@
 //! One player in one world: moving, breaking, placing and fighting.
 
+use std::collections::HashMap;
+
 use glam::{IVec3, Vec3};
 
 use super::climate::{self, Air, Surroundings};
@@ -27,7 +29,9 @@ mod crafting;
 mod farming;
 mod hands;
 mod riding;
+mod storage;
 mod weapons;
+pub use storage::{CHEST_SLOTS, Chest, Hold};
 
 pub use crafting::{Made, Making};
 pub use weapons::{Arrow, DRAW_SECONDS, RELOAD_SECONDS};
@@ -105,8 +109,10 @@ pub struct Session {
     pub vehicles: Vec<Vehicle>,
     /// The vehicle being ridden.
     pub riding: Option<usize>,
-    /// The vehicle whose hold is being looked into, and a wish to show it.
-    pub hold_open: Option<usize>,
+    /// What each storage chest holds; a chest never filled has no entry.
+    pub chests: HashMap<IVec3, Chest>,
+    /// The chest or vehicle being looked into, and a wish to show it.
+    pub hold_open: Option<Hold>,
     pub open_hold: bool,
     /// Arrows in the air.
     pub arrows: Vec<Arrow>,
@@ -174,6 +180,7 @@ impl Session {
             drops: Drops::default(),
             vehicles: Vec::new(),
             riding: None,
+            chests: HashMap::new(),
             hold_open: None,
             open_hold: false,
             arrows: Vec::new(),

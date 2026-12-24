@@ -1,8 +1,7 @@
-//! Plants built out of small boxes: cactus and every crop.
+//! The boxes the built-in models of cactus and crops are made of.
 
-use super::block::{Block, MAT_CACTUS, MAT_PLAIN, STAGES};
+use super::block::STAGES;
 use super::crops::{Crop, Shape};
-use crate::noise;
 
 /// One box of a plant, inside its cell: (0, 0, 0) is the lower corner.
 #[derive(Clone, Copy, Debug)]
@@ -10,7 +9,6 @@ pub struct Part {
     pub lo: [f32; 3],
     pub hi: [f32; 3],
     pub color: [u8; 3],
-    pub material: u8,
     /// The top moves in the wind.
     pub sways: bool,
 }
@@ -25,7 +23,6 @@ impl Build {
             lo: [x - half[0], y[0], z - half[1]],
             hi: [x + half[0], y[1], z + half[1]],
             color,
-            material: MAT_PLAIN,
             sways: false,
         });
     }
@@ -37,37 +34,30 @@ impl Build {
     }
 }
 
-const CACTUS: [u8; 3] = [92, 122, 70];
+pub const CACTUS: [u8; 3] = [92, 122, 70];
 
-/// A ribbed column, with an arm on some middle lengths and a flower on some
-/// tips. `seed` varies them from place to place.
-pub fn cactus(below: bool, above: bool, seed: u64) -> Vec<Part> {
-    let mut b = Build::default();
-    let top = if above { 1.0 } else { 0.86 };
-    b.add(0.5, 0.5, [0.27, 0.17], [0.0, top], CACTUS);
-    b.add(0.5, 0.5, [0.17, 0.27], [0.0, top], CACTUS);
-    b.add(0.5, 0.5, [0.21, 0.21], [0.0, top], CACTUS);
-    if !above {
-        b.add(0.5, 0.5, [0.17, 0.17], [top, 0.96], CACTUS);
-        if seed.is_multiple_of(3) {
-            b.add(0.56, 0.46, [0.09, 0.09], [0.96, 1.04], [202, 86, 104]);
-            b.add(0.56, 0.46, [0.035, 0.035], [1.04, 1.08], [232, 190, 90]);
+/// The pieces of a cactus: a length with more above it, the topmost length,
+/// the flower some of those carry and an arm reaching toward +x.
+pub fn cactus() -> [(&'static str, Vec<Part>); 4] {
+    let column = |top: f32| {
+        let mut b = Build::default();
+        for half in [[0.27, 0.17], [0.17, 0.27], [0.21, 0.21]] {
+            b.add(0.5, 0.5, half, [0.0, top], CACTUS);
         }
-    }
-    if below && seed % 5 < 3 {
-        let (dx, dz) = [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)][(seed / 7 % 4) as usize];
-        let at = |reach: f32| (0.5 + dx * reach, 0.5 + dz * reach);
-        let low = 0.22 + (seed / 31 % 4) as f32 * 0.08;
-        let (x, z) = at(0.38);
-        b.add(x, z, [0.11 + dx.abs() * 0.04, 0.11 + dz.abs() * 0.04], [low, low + 0.2], CACTUS);
-        let (x, z) = at(0.52);
-        b.add(x, z, [0.115, 0.115], [low, low + 0.56], CACTUS);
-        b.add(x, z, [0.07, 0.07], [low + 0.56, low + 0.62], CACTUS);
-    }
-    for part in &mut b.0 {
-        part.material = if part.color == CACTUS { MAT_CACTUS } else { MAT_PLAIN };
-    }
-    b.0
+        b
+    };
+    let middle = column(1.0);
+    let mut tip = column(0.86);
+    tip.add(0.5, 0.5, [0.17, 0.17], [0.86, 0.96], CACTUS);
+    let mut flower = Build::default();
+    flower.add(0.56, 0.46, [0.09, 0.09], [0.96, 1.04], [202, 86, 104]);
+    flower.add(0.56, 0.46, [0.035, 0.035], [1.04, 1.08], [232, 190, 90]);
+    let mut arm = Build::default();
+    let low = 0.34;
+    arm.add(0.88, 0.5, [0.15, 0.11], [low, low + 0.2], CACTUS);
+    arm.add(1.02, 0.5, [0.115, 0.115], [low, low + 0.56], CACTUS);
+    arm.add(1.02, 0.5, [0.07, 0.07], [low + 0.56, low + 0.62], CACTUS);
+    [("middle", middle.0), ("tip", tip.0), ("flower", flower.0), ("arm", arm.0)]
 }
 
 /// A crop at `stage`, standing on the bed below its cell.
@@ -241,15 +231,6 @@ pub fn crop(crop: Crop, stage: u8, seed: u64) -> Vec<Part> {
         }
     }
     b.0
-}
-
-/// The parts of whatever box plant `block` is, if it is one.
-pub fn parts(block: Block, below: Block, above: Block, at: [i32; 3]) -> Option<Vec<Part>> {
-    let seed = noise::hash(0x91A7, at[0], at[1], at[2]);
-    if block == Block::Cactus {
-        return Some(cactus(below == Block::Cactus, above == Block::Cactus, seed));
-    }
-    block.crop().map(|(c, stage)| crop(c, stage, seed))
 }
 
 #[cfg(test)]

@@ -50,6 +50,7 @@ where every key can be changed. A volume of 0 turns that sound off.
 ## Modes
 
 - **Creative:** every block, never runs out, breaks instantly, flying, no damage.
+  The catalogue is sorted into tabs: Blocks, Nature, Food, Gear and Parts.
 - **Survival:** start with an empty bucket. Broken blocks drop on the ground;
   walk close to pick them up. Placing uses them up.
   Falling, drowning, lava and cactus hurt. Health comes back after a few
@@ -84,7 +85,7 @@ You can switch mode from the pause menu.
 ## Crafting
 
 Only planks, sticks and a workbench can be made by hand; everything else needs
-a station. Work takes a few seconds, shown by a progress bar, and the screen
+a station. Work takes a second or so, shown by a progress bar, and the screen
 says which slot the result went to. It carries on if you close the book, as long
 as you stay by the station.
 
@@ -103,6 +104,10 @@ pick. Rock gives nothing without a good enough pick:
 | Iron | Lumen crystal |
 
 Axes chop wood faster. One lump of coal heats eight smelts.
+
+**Storage chests** are made from 8 planks at a workbench. Right click one to
+open its 27 slots and drag stacks in or out (hold Shift to build against it
+instead). A chest with anything in it cannot be broken.
 
 In survival a checklist leads through the first steps (turn it off under
 Settings), and achievements are listed in the pause menu.
@@ -249,7 +254,7 @@ saved.
 | `src/audio/` | Sound generator (`synth.rs`) and mixer |
 | `src/world/` | Blocks, chunks, terrain generation, chunk meshes, flowing water and lava |
 | `src/game/` | The player session (`session/`), farming, seasons, commands, crafting, tutorial and achievements, inventory, health, movement, animals, dropped items, time and weather |
-| `src/graphics/` | Renderer and shader, scene building, effects, animal and player models, block textures |
+| `src/graphics/` | Renderer and shader, scene building, effects, model loading (`model.rs`), block textures |
 | `src/ui/` | Menus (`screens.rs`), HUD and slots (`hud.rs`), drawing basics (`canvas.rs`), pixel font |
 | `src/storage/` | Saved worlds and settings |
 | `src/noise.rs` | Random noise used everywhere |
@@ -267,5 +272,27 @@ missing, without overwriting yours:
 cargo run --release -- --export-textures assets/textures
 ```
 
-Tools held in the hand, crops growing in beds, water, lava and animals are
-still drawn by code.
+Water, lava and particles are still drawn by code.
+
+## Models
+
+Everything with a shape of its own is under `assets/models` as an OBJ file, an
+MTL file and a PNG with its UV layout: tools and items (`items`), bows, muskets
+and arrows (`weapons`), carts and boats (`vehicles`), the player and arms
+(`player`), animals (`mobs`), and chests, torches, cactus and crops
+(`blocks`). Edit them in Blender or Blockbench, or just paint the PNG, then
+restart the game; nothing needs compiling.
+
+- Keep the names of the objects (`o` lines): the game moves legs, wheels, oars,
+  hammers and so on by name, and names starting with `glow` or `sway` light up
+  or bend in the wind.
+- Keep where each part sits: it turns about the same point as the built-in one.
+- A file that is missing or cannot be read falls back to the built-in model.
+- Pictures may be any size up to 2048 pixels, and all of them must fit together
+  in one 2048 pixel wide sheet. Pixels less than half opaque are cut out.
+
+To write out any that are missing, without overwriting yours:
+
+```
+cargo run --release -- --export-models assets/models
+```

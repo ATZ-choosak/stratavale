@@ -212,8 +212,10 @@ impl Renderer {
                 },
             ),
             entry(2, Stage::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            entry(3, Stage::FRAGMENT, sampled(FILTERED)),
         ]);
         let (tiles, tile_sampler) = block_tiles(&device, &queue);
+        let skins = model_skins(&device, &queue);
         let shadow_layout = layout(&[
             entry(0, Stage::FRAGMENT, sampled(wgpu::TextureSampleType::Depth)),
             entry(1, Stage::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
@@ -239,6 +241,7 @@ impl Renderer {
                 uniform.as_entire_binding(),
                 wgpu::BindingResource::TextureView(&tiles),
                 wgpu::BindingResource::Sampler(&tile_sampler),
+                wgpu::BindingResource::TextureView(&skins),
             ];
             group(&device, &globals_layout, &resources)
         };

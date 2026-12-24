@@ -10,7 +10,7 @@ use glam::{IVec3, Vec3};
 
 use crate::game::sky::Weather;
 use crate::game::vehicles::{Craft, Vehicle};
-use crate::game::{Mode, SLOTS, Stack};
+use crate::game::{CHEST_SLOTS, Chest, Mode, SLOTS, Stack};
 use crate::noise;
 use crate::storage::settings::Settings;
 use crate::world::block::Block;
@@ -40,6 +40,8 @@ pub struct WorldMeta {
     pub slots: Vec<(usize, Stack)>,
     /// Carts and boats, with what they carry.
     pub vehicles: Vec<Vehicle>,
+    /// Storage chests with something in them, and where they stand.
+    pub chests: Vec<(IVec3, Chest)>,
     pub food: f32,
     /// Days gone by.
     pub day: u32,
@@ -74,6 +76,7 @@ impl WorldMeta {
             selected: 0,
             slots: Vec::new(),
             vehicles: Vec::new(),
+            chests: Vec::new(),
             food: 20.0,
             day: 0,
             terrain: TERRAIN,
@@ -118,6 +121,11 @@ impl WorldMeta {
             text += &format!("vehicle={item},{},{},{},{},{},{}\n", p.x, p.y, p.z, v.yaw, v.health, v.ox as u8);
             for (slot, stack) in v.cargo.iter().enumerate().filter_map(|(s, c)| c.map(|c| (s, c))) {
                 text += &format!("cargo={i},{slot},{},{}\n", stack.block as u8, stack.count);
+            }
+        }
+        for (at, chest) in &self.chests {
+            for (slot, stack) in chest.iter().enumerate().filter_map(|(s, c)| c.map(|c| (s, c))) {
+                text += &format!("chest={},{},{},{slot},{},{}\n", at.x, at.y, at.z, stack.block as u8, stack.count);
             }
         }
         text
@@ -196,6 +204,22 @@ impl WorldMeta {
                         && count > 0
                     {
                         *into = Some(Stack { block, count });
+                    }
+                }
+                "chest" => {
+                    let parts: Vec<i64> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [x, y, z, slot, id, count] = parts[..]
+                        && let Ok(slot) = usize::try_from(slot)
+                        && slot < CHEST_SLOTS
+                        && let Some(block) = u8::try_from(id).ok().and_then(Block::from_u8)
+                        && let Ok(count @ 1..) = u32::try_from(count)
+                    {
+                        let at = IVec3::new(x as i32, y as i32, z as i32);
+                        let index = meta.chests.iter().position(|(p, _)| *p == at).unwrap_or_else(|| {
+                            meta.chests.push((at, [None; CHEST_SLOTS]));
+                            meta.chests.len() - 1
+                        });
+                        meta.chests[index].1[slot] = Some(Stack { block, count });
                     }
                 }
                 _ => {}
@@ -377,6 +401,10 @@ mod tests {
         (cart.ox, cart.health) = (true, 12.0);
         cart.cargo[26] = Some(Stack { block: Block::Corn, count: 40 });
         meta.vehicles = vec![Vehicle::new(Craft::Boat, Vec3::ZERO, 0.0), cart];
+        let mut chest = [None; CHEST_SLOTS];
+        chest[0] = Some(Stack { block: Block::Stone, count: 12 });
+        chest[26] = Some(Stack { block: Block::Arrow, count: 3 });
+        meta.chests = vec![(IVec3::new(-4, 63, 9), chest)];
         let edits = vec![(IVec3::new(-20, 5, 300), Block::Water3), (IVec3::ZERO, Block::Air)];
         store.write(&dir, &meta, &edits).unwrap();
 

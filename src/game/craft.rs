@@ -84,7 +84,7 @@ const fn recipe(
     Recipe { out, count, needs, station, category }
 }
 
-pub const RECIPES: [Recipe; 39] = {
+pub const RECIPES: [Recipe; 40] = {
     use Block::*;
     use Category::*;
     use Station as S;
@@ -133,6 +133,8 @@ pub const RECIPES: [Recipe; 39] = {
         recipe(WoodWheel, 1, &[(Planks, 6), (Stick, 2)], S::Workbench, Tools),
         recipe(Cart, 1, &[(Planks, 16), (Rope, 4), (WoodWheel, 2)], S::Assembly, Tools),
         recipe(Boat, 1, &[(Planks, 12)], S::Assembly, Tools),
+        // Added after 2.1.
+        recipe(Chest, 1, &[(Planks, 8)], S::Workbench, Stations),
     ]
 };
 
@@ -140,14 +142,9 @@ impl Recipe {
     /// How long the work takes.
     pub fn seconds(&self) -> f32 {
         match self.out {
-            Block::Planks | Block::Stick => 1.5,
-            Block::Torch => 2.0,
-            Block::Workbench | Block::Glass | Block::BakedPotato => 3.0,
-            Block::CopperIngot | Block::IronIngot => 4.0,
-            Block::Rope | Block::Arrow => 2.0,
-            Block::Anvil | Block::Musket | Block::AssemblyBench => 7.0,
-            Block::Cart | Block::Boat => 9.0,
-            _ => 5.0,
+            Block::Planks | Block::Stick | Block::Torch | Block::Rope | Block::Arrow => 0.5,
+            Block::Anvil | Block::Musket | Block::AssemblyBench | Block::Cart | Block::Boat => 1.5,
+            _ => 0.8,
         }
     }
 }

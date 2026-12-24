@@ -1,5 +1,5 @@
 use super::*;
-use crate::game::{Cue, Stack, vitals::MAX_HEALTH};
+use crate::game::{Cue, SLOTS, Stack, vitals::MAX_HEALTH};
 use std::collections::HashMap;
 
 /// Stone floor up to y = 79 plus whatever the test changes.
@@ -131,7 +131,7 @@ fn a_workbench_opens_and_lets_tools_be_made() {
     assert!(std::mem::take(&mut s.open_station));
     s.survey(&world);
     assert!(s.apply(pick));
-    s.work(1.0, &world);
+    s.work(0.4, &world);
     assert_eq!(s.inventory.count(Block::WoodPick), 0, "still at it");
     s.work(10.0, &world);
     assert_eq!(s.inventory.count(Block::WoodPick), 1);
@@ -496,10 +496,35 @@ fn a_cart_takes_a_cow_and_holds_goods() {
     hold(&mut s, &mut world, PLACE, 0.05);
     assert!(s.vehicles[0].ox && s.mobs.list.is_empty() && s.riding.is_none());
 
-    s.hold_open = Some(0);
+    s.hold_open = Some(Hold::Vehicle(0));
     s.inventory.slots[1] = Some(Stack { block: Block::Stone, count: 5 });
     s.move_stack(1, crate::game::SLOTS + 2);
     assert_eq!(s.vehicles[0].cargo[2], Some(Stack { block: Block::Stone, count: 5 }));
     assert_eq!(s.inventory.count(Block::Stone), 0);
     assert!(s.vehicles[0].loaded(), "so it cannot be packed up");
+}
+
+#[test]
+fn a_chest_keeps_what_is_put_in_and_cannot_be_broken_until_empty() {
+    use crate::game::command::{Action, Command};
+    let (mut s, mut world) = standing(Mode::Survival);
+    s.player.pitch = -0.6;
+    s.inventory.slots[0] = Some(Stack { block: Block::Stone, count: 5 });
+    let spot = s.target(&world).expect("ground ahead").before;
+    world.set_block(spot, Block::Chest);
+    hold(&mut s, &mut world, PLACE, 0.5);
+    assert!(std::mem::take(&mut s.open_hold));
+    assert_eq!(s.hold(), Some(("Chest", CHEST_SLOTS)));
+
+    let player = s.id;
+    s.apply(Command { player, action: Action::MoveSlot(0, SLOTS) });
+    assert_eq!(s.inventory.slots[0], None);
+    assert_eq!(s.stack(SLOTS), Some(Stack { block: Block::Stone, count: 5 }));
+    assert!(!s.remove(spot, &mut world), "full chests stay");
+    assert_eq!(world.block(spot), Block::Chest);
+
+    s.apply(Command { player, action: Action::MoveSlot(SLOTS, 3) });
+    assert!(s.remove(spot, &mut world));
+    assert_eq!(world.block(spot), Block::Air);
+    assert!(s.chests.is_empty());
 }

@@ -1,6 +1,7 @@
 //! On-screen interface: drawing primitives, the HUD and the menu screens.
 
 mod canvas;
+mod catalogue;
 mod craft;
 pub mod font;
 mod hud;
@@ -9,6 +10,7 @@ mod screens;
 
 use bytemuck::{Pod, Zeroable};
 
+pub use catalogue::ItemTab;
 pub use craft::CraftView;
 
 use crate::game::craft::{Category, recipe_for};
@@ -140,6 +142,7 @@ pub enum Action {
     Slot(usize),
     /// A block in the creative catalogue.
     Take(Block),
+    ItemTab(ItemTab),
     OpenCrafting,
     CraftTab(Category),
     /// Show a recipe.
@@ -202,6 +205,8 @@ pub struct UiState<'a> {
     /// Something that went wrong, shown on menus.
     pub message: &'a str,
     pub craft: CraftView,
+    /// The open tab of the creative catalogue.
+    pub item_tab: ItemTab,
     /// The pick the block being mined needs, if the held one will not do.
     pub missing_pick: Option<u8>,
 }
@@ -291,6 +296,10 @@ mod tests {
     use glam::Vec3;
 
     fn frame(screen: Screen, mode: Mode, width: u32, height: u32) -> Frame {
+        tabbed(screen, mode, width, height, ItemTab::default())
+    }
+
+    fn tabbed(screen: Screen, mode: Mode, width: u32, height: u32, item_tab: ItemTab) -> Frame {
         let session = Session::new(mode, Vec3::ZERO);
         let worlds: Vec<(String, Mode)> = (0..7).map(|i| (format!("World {i}"), mode)).collect();
         let state = UiState {
@@ -311,6 +320,7 @@ mod tests {
             crosshair: true,
             message: "",
             craft: CraftView::default(),
+            item_tab,
             missing_pick: None,
         };
         draw(&state, width, height)
@@ -340,11 +350,19 @@ mod tests {
 
     #[test]
     fn creative_inventory_offers_every_block() {
-        let f = frame(Screen::Inventory, Mode::Creative, 1280, 720);
-        for block in Block::ITEMS {
-            let (r, _) = f.buttons.iter().find(|(_, a)| *a == Action::Take(block)).expect("missing block");
-            assert_eq!(f.action_at((r.x + 1.0, r.y + 1.0)), Some(Action::Take(block)));
+        let mut offered = 0;
+        for tab in ItemTab::ALL {
+            let f = tabbed(Screen::Inventory, Mode::Creative, 1280, 720, tab);
+            assert!(f.buttons.iter().any(|(_, a)| *a == Action::ItemTab(tab)));
+            for (r, a) in &f.buttons {
+                if let Action::Take(block) = *a {
+                    assert_eq!(ItemTab::of(block), tab);
+                    assert_eq!(f.action_at((r.x + 1.0, r.y + 1.0)), Some(Action::Take(block)));
+                    offered += 1;
+                }
+            }
         }
+        assert_eq!(offered, Block::ITEMS.len());
     }
 
     #[test]

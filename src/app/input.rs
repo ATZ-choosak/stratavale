@@ -123,6 +123,7 @@ impl App {
             // Dragged, not clicked: see `grab` and `release`.
             Action::Slot(_) | Action::Take(_) => {}
             Action::OpenCrafting => self.open_crafting(),
+            Action::ItemTab(tab) => self.item_tab = tab,
             Action::CraftTab(category) => {
                 self.craft.category = category;
                 if let Some(first) = RECIPES.iter().position(|r| r.category == category) {

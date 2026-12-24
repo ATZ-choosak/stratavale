@@ -11,6 +11,7 @@ use crate::app::cli::Options;
 use crate::game::mobs::{Kind, Mob};
 use crate::game::sky::{Environment, Weather};
 use crate::game::vehicles::{Craft, Vehicle};
+use crate::game::{CHEST_SLOTS, Hold};
 use crate::game::{Mode, Session, Stack};
 use crate::graphics::fx::Debris;
 use crate::graphics::renderer::{self, Renderer};
@@ -116,6 +117,16 @@ fn stage(world: &mut World, session: &mut Session) {
     for (block, dz) in [(Block::Stone, -2), (Block::Wood, 2), (Block::WaterBucket, 3), (Block::RedFlower, -3)] {
         session.drops.spawn(at(2, 1, dz), block);
     }
+    // The blocks that have shapes of their own.
+    world.set_blocks(&[(at(4, 1, -1), Block::Chest), (at(3, 1, -3), Block::Torch)]);
+    let crops = [Block::CornRipe, Block::PumpkinRipe, Block::RiceRipe, Block::CottonRipe];
+    for (i, crop) in crops.into_iter().enumerate() {
+        let spot = at(4, 1, 1 + i as i32);
+        world.set_blocks(&[(spot - IVec3::Y, Block::FarmWet), (spot, crop)]);
+    }
+    for dy in 1..=3 {
+        world.set_blocks(&[(at(8, dy, 0), Block::Cactus)]);
+    }
     let target = at(3, 1, 0);
     world.set_blocks(&[(target, Block::Dirt)]);
     session.player.yaw = 0.0;
@@ -211,13 +222,26 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
                 "crafting" => Screen::Crafting,
                 "achievements" => Screen::Achievements,
                 "pause" => Screen::Paused,
-                "creative" | "backpack" => Screen::Inventory,
+                "creative" | "creative-food" | "creative-gear" | "backpack" => Screen::Inventory,
                 "hud" => Screen::Playing,
-                "cargo" => Screen::Cargo,
+                "cargo" | "chest" => Screen::Cargo,
                 "dead" => Screen::Dead,
                 other => return Err(format!("unknown screen {other}")),
             };
-            session.hold_open = (name == "cargo" && !session.vehicles.is_empty()).then_some(0);
+            session.hold_open = match name {
+                "cargo" if !session.vehicles.is_empty() => Some(Hold::Vehicle(0)),
+                "chest" => Some(Hold::Chest(IVec3::ZERO)),
+                _ => None,
+            };
+            if name == "chest" {
+                let mut chest = [None; CHEST_SLOTS];
+                for (slot, block) in
+                    [Block::Planks, Block::IronIngot, Block::Arrow, Block::SmokedMeat].iter().enumerate()
+                {
+                    chest[slot] = Some(Stack { block: *block, count: 12 });
+                }
+                session.chests.insert(IVec3::ZERO, chest);
+            }
             if ui_mode == Mode::Survival {
                 for block in [Block::Dirt, Block::Dirt, Block::Stone, Block::Wood, Block::Grass] {
                     session.inventory.add(block);
@@ -238,6 +262,11 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
                 dragging: None,
                 craft: ui::CraftView { category: crate::game::craft::Category::Tools, selected: 6, ready_only: false },
                 missing_pick: None,
+                item_tab: match name {
+                    "creative-food" => ui::ItemTab::Food,
+                    "creative-gear" => ui::ItemTab::Gear,
+                    _ => ui::ItemTab::Blocks,
+                },
                 rebinding: None,
                 time: 3.0,
                 weather: options.weather,

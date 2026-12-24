@@ -1,0 +1,3 @@
+newmtl stone_pick
+Kd 1 1 1
+map_Kd stone_pick.png

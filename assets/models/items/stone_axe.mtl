@@ -1,0 +1,3 @@
+newmtl stone_axe
+Kd 1 1 1
+map_Kd stone_axe.png

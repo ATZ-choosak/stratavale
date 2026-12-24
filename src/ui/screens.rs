@@ -1,6 +1,7 @@
 //! The menu screens.
 
 use super::canvas::Canvas;
+use super::catalogue::{ACROSS, DOWN};
 use super::*;
 use crate::game::SLOTS;
 
@@ -131,7 +132,8 @@ impl Canvas {
         self.centered(self.height - 14.0 * u, u, &help, DIM);
     }
 
-    /// The hold of a cart or boat above the backpack; drag between them.
+    /// A chest or the hold of a cart or boat above the backpack; drag between
+    /// them.
     pub(super) fn cargo_screen(&mut self, state: &UiState) {
         let u = self.unit;
         let session = state.session;
@@ -139,8 +141,7 @@ impl Canvas {
         let panel = Rect { x: (self.width / 2.0 - 132.0 * u).round(), y: top, w: 264.0 * u, h: 248.0 * u };
         self.window(panel);
         self.frame.panel = Some(panel);
-        let vehicle = session.hold_open.and_then(|i| session.vehicles.get(i));
-        let (title, holds) = vehicle.map_or(("Hold", 0), |v| (v.kind.name(), v.kind.holds()));
+        let (title, holds) = session.hold().unwrap_or(("Hold", 0));
         self.centered(top + 8.0 * u, u, &title.to_uppercase(), WHITE);
         let lifted = match state.dragging {
             Some(Drag::Slot(i)) => Some(i),
@@ -165,7 +166,7 @@ impl Canvas {
         }
         let selected = Some(session.inventory.selected);
         self.slot_row(top + 204.0 * u, 0, &session.inventory, true, lifted.or(selected));
-        self.centered(top + 236.0 * u, u, "Drag to load and unload", DIM);
+        self.centered(top + 236.0 * u, u, "Drag to put in and take out", DIM);
         if let Some(Drag::Slot(i)) = state.dragging
             && let Some(stack) = session.stack(i)
         {
@@ -178,11 +179,9 @@ impl Canvas {
         let u = self.unit;
         let inventory = &state.session.inventory;
         let creative = state.session.mode == Mode::Creative;
-        // The catalogue of creative is taller than the backpack.
-        let tall = if creative { 236.0 } else { 200.0 };
+        let tall = 200.0;
         let top = (self.height * 0.5 - tall / 2.0 * u).round();
-        let half = if creative { 211.0 } else { 132.0 };
-        let panel = Rect { x: (self.width / 2.0 - half * u).round(), y: top, w: 2.0 * half * u, h: tall * u };
+        let panel = Rect { x: (self.width / 2.0 - 132.0 * u).round(), y: top, w: 264.0 * u, h: tall * u };
         self.window(panel);
         self.frame.panel = Some(panel);
         let title = if creative { "SUPPLY DEPOT" } else { "BACKPACK" };
@@ -197,17 +196,24 @@ impl Canvas {
         };
         let mut hovered = None;
         let hotbar_y = if creative {
-            let (side, gap) = (24.0 * u, 3.0 * u);
-            let left = ((self.width - 15.0 * side - 14.0 * gap) / 2.0).round();
-            for (i, &block) in Block::ITEMS.iter().enumerate() {
-                let r = Rect { x: left + (i % 15) as f32 * (side + gap), y: row_y(i / 15), w: side, h: side };
+            let left = ((self.width - 9.0 * 24.0 * u - 8.0 * 3.0 * u) / 2.0).round();
+            for (i, tab) in ItemTab::ALL.into_iter().enumerate() {
+                let r = Rect { x: left - 3.0 * u + i as f32 * 49.8 * u, y: top + 22.0 * u, w: 48.0 * u, h: 15.0 * u };
+                self.button(r, tab.name(), Action::ItemTab(tab));
+                if tab == state.item_tab {
+                    self.rect(Rect { y: r.y + r.h, h: 2.0 * u, ..r }, ACCENT);
+                }
+            }
+            for (i, block) in state.item_tab.items().enumerate() {
+                let (x, y) = ((i % ACROSS) as f32 * 27.0 * u, row_y(i / ACROSS) + 20.0 * u);
+                let r = Rect { x: left + x, y, w: 24.0 * u, h: 24.0 * u };
                 self.slot(r, Some((block, None)), false);
                 self.frame.buttons.push((r, Action::Take(block)));
                 if r.contains(self.mouse) {
                     hovered = Some(block);
                 }
             }
-            row_y(Block::ITEMS.len().div_ceil(15)) + 6.0 * u
+            row_y(DOWN) + 24.0 * u
         } else {
             for row in 0..3 {
                 self.slot_row(row_y(row), HOTBAR * (row + 1), inventory, true, lifted);

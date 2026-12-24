@@ -5,11 +5,12 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
 
-use crate::graphics::pack;
+use crate::graphics::{fx, model, pack};
+use crate::noise;
 use crate::world::block::{Block, Fluid, MAT_CACTUS, MAT_GLASS, MAT_GLOW, MAT_LEAVES, MAT_PLAIN};
 use crate::world::chunk::{Chunk, HEIGHT, SIZE};
-use crate::world::shapes::{self, Part};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]
@@ -47,6 +48,9 @@ const MAX_LIGHT: u8 = 15;
 const SWAY: u8 = 8;
 /// Set on faces whose colour comes from a picture; its number is in red.
 const TEXTURED: u8 = 16;
+/// Set on faces painted from the model atlas; red, green and blue then hold
+/// the point on it, twelve bits each way.
+const SKIN: u8 = 32;
 
 struct Face {
     normal: [i32; 3],
@@ -261,55 +265,80 @@ impl Volume {
     }
 }
 
-/// A thin stick with a glowing head, standing in the middle of its cell.
-fn torch(mesh: &mut MeshData, [x, y, z]: [i32; 3], sky: u8) {
-    let parts: [(f32, f32, f32, [u8; 3], u8); 2] =
-        [(0.0, 0.5, 0.07, [140, 100, 62], MAT_PLAIN), (0.5, 0.66, 0.09, [255, 198, 90], MAT_GLOW)];
-    for (bottom, top, half, rgb, material) in parts {
-        for (face_index, face) in FACES.iter().enumerate() {
+/// Adds the parts of a model that `shown` picks, placed in the world by the
+/// matrix it gives them.
+fn modelled(
+    mesh: &mut MeshData,
+    name: &str,
+    (sky, glow): (u8, u8),
+    material: u8,
+    shown: impl Fn(&str) -> Option<Mat4>,
+) {
+    let Some(model) = model::model(name) else { return };
+    for part in &model.parts {
+        let Some(at) = shown(&part.name) else { continue };
+        let material = if part.name.starts_with("glow") { MAT_GLOW } else { material };
+        let top = part.faces.iter().flat_map(|f| &f.corners).map(|c| c.y).fold(f32::MIN, f32::max);
+        let sways = part.name.starts_with("sway");
+        for face in &part.faces {
+            let n = at.transform_vector3(face.normal());
+            let size = n.abs();
+            let direction = if size.x >= size.y && size.x >= size.z {
+                (n.x < 0.0) as u8
+            } else if size.y >= size.z {
+                2 + (n.y < 0.0) as u8
+            } else {
+                4 + (n.z < 0.0) as u8
+            };
             let base = mesh.vertices.len() as u32;
-            for (cu, cv) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
-                let corner: [f32; 3] =
-                    std::array::from_fn(|k| (face.origin[k] + face.u[k] * cu + face.v[k] * cv) as f32);
+            for (corner, uv) in face.corners.iter().zip(&face.uv) {
+                let (u, v) = (uv.x.round() as u32, uv.y.round() as u32);
+                let sway = if sways && corner.y > top - 0.001 { SWAY } else { 0 };
                 mesh.vertices.push(Vertex {
-                    position: [
-                        x as f32 + 0.5 + (corner[0] * 2.0 - 1.0) * half,
-                        y as f32 + bottom + corner[1] * (top - bottom),
-                        z as f32 + 0.5 + (corner[2] * 2.0 - 1.0) * half,
-                    ],
-                    color: [rgb[0], rgb[1], rgb[2], material],
-                    light: [3, sky, face_index as u8, 14],
+                    position: at.transform_point3(*corner).to_array(),
+                    color: [(u >> 4) as u8, (v >> 4) as u8, (u & 15) as u8 | ((v & 15) << 4) as u8, material],
+                    light: [3, sky, direction | SKIN | sway, glow],
                 });
             }
-            mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+            for triangle in face.triangles() {
+                mesh.indices.extend(triangle.map(|i| base + i as u32));
+            }
         }
     }
 }
 
-/// One box of a plant.
-fn boxed(mesh: &mut MeshData, [x, y, z]: [i32; 3], part: Part, (sky, glow): (u8, u8)) {
-    let cell = [x as f32, y as f32, z as f32];
-    for (face_index, face) in FACES.iter().enumerate() {
-        let base = mesh.vertices.len() as u32;
-        for (cu, cv) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
-            let corner: [i32; 3] = std::array::from_fn(|k| face.origin[k] + face.u[k] * cu + face.v[k] * cv);
-            let position = std::array::from_fn(|k| cell[k] + if corner[k] == 0 { part.lo[k] } else { part.hi[k] });
-            let sway = if part.sways && corner[1] == 1 { SWAY } else { 0 };
-            let [mut r, g, b] = part.color;
-            let mut sway = sway;
-            if part.material == MAT_CACTUS
-                && let Some(layer) = pack::layer(Block::Cactus, 0)
-            {
-                r = layer;
-                sway |= TEXTURED;
-            }
-            mesh.vertices.push(Vertex {
-                position,
-                color: [r, g, b, part.material],
-                light: [3, sky, face_index as u8 | sway, glow],
+/// A plant or other block with a shape of its own.
+fn shaped(mesh: &mut MeshData, at: [i32; 3], block: Block, (below, above): (Block, Block), light: (u8, u8)) {
+    let cell = Mat4::from_translation(Vec3::new(at[0] as f32, at[1] as f32, at[2] as f32));
+    // A number that stays the same for one place.
+    let seed = noise::hash(0x91A7, at[0], at[1], at[2]);
+    let middle = Vec3::new(0.5, 0.0, 0.5);
+    // Turns about the middle of the cell, so that no two beds look alike.
+    let turned = |quarters: u64| {
+        cell * Mat4::from_translation(middle)
+            * Mat4::from_rotation_y(quarters as f32 * std::f32::consts::FRAC_PI_2)
+            * Mat4::from_translation(-middle)
+    };
+    let name = fx::block_model(block);
+    match block {
+        Block::Cactus => {
+            let low = cell * Mat4::from_translation(Vec3::Y * ((seed / 31 % 4) as f32 * 0.08 - 0.12));
+            modelled(mesh, &name, light, MAT_CACTUS, |part| match part {
+                "middle" => (above == Block::Cactus).then_some(cell),
+                "tip" => (above != Block::Cactus).then_some(cell),
+                "flower" => (above != Block::Cactus && seed.is_multiple_of(3)).then_some(cell),
+                "arm" => (below == Block::Cactus && seed % 5 < 3).then(|| {
+                    let turn = turned(seed / 7 % 4);
+                    low * cell.inverse() * turn
+                }),
+                _ => Some(cell),
             });
         }
-        mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+        _ if block.crop().is_some() => {
+            let turn = turned(seed % 4);
+            modelled(mesh, &name, light, MAT_PLAIN, |_| Some(turn));
+        }
+        _ => modelled(mesh, &name, light, MAT_PLAIN, |_| Some(cell)),
     }
 }
 
@@ -353,19 +382,13 @@ pub fn build(around: &Neighborhood, world_x: i32, world_z: i32) -> ChunkMesh {
                 if block == Block::Air {
                     continue;
                 }
-                if block == Block::Torch {
-                    torch(&mut mesh.solid, [world_x + x, y, world_z + z], volume.light(x, y, z).0);
-                    continue;
-                }
-                if block == Block::Cactus || block.crop().is_some() {
+                if matches!(block, Block::Torch | Block::Cactus | Block::Chest) || block.crop().is_some() {
                     let at = [world_x + x, y, world_z + z];
-                    let (below, above) = (volume.block(x, y - 1, z), volume.block(x, y + 1, z));
-                    if let Some(parts) = shapes::parts(block, below, above, at) {
-                        for part in parts {
-                            boxed(&mut mesh.solid, at, part, volume.light(x, y, z));
-                        }
-                        continue;
-                    }
+                    let around = (volume.block(x, y - 1, z), volume.block(x, y + 1, z));
+                    let (sky, glow) = volume.light(x, y, z);
+                    let light = (sky, glow.max(block.emission()));
+                    shaped(&mut mesh.solid, at, block, around, light);
+                    continue;
                 }
                 if block.is_plant() {
                     let at = [world_x + x, y, world_z + z];

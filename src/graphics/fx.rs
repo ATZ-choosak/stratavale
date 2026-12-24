@@ -5,13 +5,19 @@ use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Mat4, Quat, Vec3};
 
 use crate::game::drops::Drop;
+use crate::graphics::model::{self, Describe, Rig};
 use crate::graphics::texture;
 use crate::noise;
 use crate::world::block::{Block, Tool};
 
+mod items;
 mod vehicles;
 mod weapons;
+pub use items::{asset_name, block_model, sources};
 pub use vehicles::vehicle;
+
+/// The `data[2]` of a vertex textured from the model atlas.
+pub const SKIN_KIND: f32 = 2.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]
@@ -384,7 +390,7 @@ pub fn hand(out: &mut Vec<FxVertex>, pose: &Pose, light: Vec3) {
         * Mat4::from_rotation_y(turn.y + spread.y)
         * Mat4::from_rotation_z(turn.z + spread.z);
     let arm = base * Mat4::from_rotation_y(0.34) * Mat4::from_rotation_x(0.4);
-    draw_arm(out, arm, light, v(rest.x + 0.3, -1.5, -0.25));
+    items::draw_arm(out, arm, light, v(rest.x + 0.3, -1.5, -0.25));
 
     if pose.swim > 0.02 {
         // The left arm mirrors the stroke, rising from below as it starts.
@@ -395,100 +401,11 @@ pub fn hand(out: &mut Vec<FxVertex>, pose: &Pose, light: Vec3) {
             * Mat4::from_rotation_z(-spread.z)
             * Mat4::from_rotation_y(-0.34)
             * Mat4::from_rotation_x(0.4);
-        draw_arm(out, other, light, v(-rest.x - 0.3, -1.5, -0.25));
+        items::draw_arm(out, other, light, v(-rest.x - 0.3, -1.5, -0.25));
     }
 
     let Some(block) = pose.held else { return };
     grip(out, arm, light, block);
-}
-
-fn draw_arm(out: &mut Vec<FxVertex>, arm: Mat4, light: Vec3, shoulder: Vec3) {
-    const SLEEVE: [u8; 3] = [92, 98, 66];
-    const STITCH: [u8; 3] = [64, 68, 46];
-    const CUFF: [u8; 3] = [112, 78, 50];
-    const SKIN: [u8; 3] = [186, 136, 102];
-    let elbow = arm.transform_point3(Vec3::new(0.0, -0.06, 0.2));
-    let along = shoulder - elbow;
-    let sleeve = Mat4::from_translation(elbow + along * 0.5)
-        * Mat4::from_quat(Quat::from_rotation_arc(Vec3::Z, along.normalize_or(Vec3::Z)));
-    cuboid(out, sleeve, Vec3::new(0.088, 0.085, along.length() * 0.5 + 0.03), light, |_| SLEEVE);
-    let mut part = |y: f32, z: f32, size: [f32; 3], color: [u8; 3]| {
-        let at = arm * Mat4::from_translation(Vec3::new(0.0, y, z));
-        cuboid(out, at, Vec3::from(size) * 0.5, light, |_| color);
-    };
-    part(-0.06, 0.215, [0.186, 0.18, 0.07], STITCH);
-    part(-0.06, 0.17, [0.172, 0.164, 0.05], CUFF);
-    part(-0.062, -0.005, [0.148, 0.138, 0.33], SKIN);
-}
-
-/// A tool with its grip at `at` and its handle rising along +y, about 0.6
-/// long. The head faces +x.
-fn tool_model(out: &mut Vec<FxVertex>, at: Mat4, light: Vec3, block: Block) {
-    const WOOD: [u8; 3] = [138, 100, 66];
-    const WRAP: [u8; 3] = [74, 52, 38];
-    const CORD: [u8; 3] = [186, 164, 118];
-    let head = block.appearance(0).0;
-    let dark = head.map(|c| (c as f32 * 0.72) as u8);
-    let edge = head.map(|c| (c as f32 * 1.25).min(255.0) as u8);
-    let mut part = |centre: [f32; 3], half: [f32; 3], lean: f32, color: [u8; 3]| {
-        let at = at * Mat4::from_translation(Vec3::from(centre)) * Mat4::from_rotation_z(lean);
-        cuboid(out, at, Vec3::from(half), light, |_| color);
-    };
-    if block == Block::Stick {
-        part([0.0, 0.12, 0.0], [0.017, 0.24, 0.017], 0.0, WOOD);
-        return;
-    }
-    let Some((tool, _)) = block.tool() else { return };
-    if matches!(tool, Tool::Bow | Tool::Gun) {
-        weapons::carried(out, at, light, block);
-        return;
-    }
-    if tool == Tool::Can {
-        // A tin can carried by the handle over its top.
-        part([0.0, 0.02, 0.0], [0.11, 0.016, 0.02], 0.0, WRAP);
-        for x in [-0.095, 0.095] {
-            part([x, -0.03, 0.0], [0.014, 0.05, 0.016], 0.0, dark);
-        }
-        part([0.0, -0.17, 0.0], [0.11, 0.095, 0.075], 0.0, head);
-        part([0.0, -0.08, 0.0], [0.116, 0.014, 0.08], 0.0, edge);
-        part([0.0, -0.255, 0.0], [0.116, 0.014, 0.08], 0.0, dark);
-        part([0.17, -0.14, 0.0], [0.1, 0.018, 0.018], 0.62, dark);
-        part([0.255, -0.078, 0.0], [0.02, 0.04, 0.04], 0.62, edge);
-        return;
-    }
-    part([0.0, 0.13, 0.0], [0.021, 0.3, 0.023], 0.0, WOOD);
-    part([0.0, -0.18, 0.0], [0.028, 0.022, 0.03], 0.0, WRAP);
-    for y in [-0.07, -0.02, 0.03] {
-        part([0.0, y, 0.0], [0.026, 0.018, 0.028], 0.0, WRAP);
-    }
-    for y in [0.335, 0.362] {
-        part([0.0, y, 0.0], [0.028, 0.008, 0.03], 0.0, CORD);
-    }
-    match tool {
-        Tool::Pick => {
-            part([0.0, 0.41, 0.0], [0.04, 0.036, 0.034], 0.0, dark);
-            for side in [-1.0, 1.0] {
-                part([side * 0.085, 0.412, 0.0], [0.055, 0.028, 0.024], -side * 0.16, head);
-                part([side * 0.17, 0.385, 0.0], [0.045, 0.021, 0.018], -side * 0.42, head);
-                part([side * 0.232, 0.346, 0.0], [0.035, 0.012, 0.011], -side * 0.65, edge);
-            }
-        }
-        Tool::Axe => {
-            part([0.0, 0.39, 0.0], [0.038, 0.062, 0.034], 0.0, dark);
-            part([0.07, 0.39, 0.0], [0.04, 0.055, 0.022], 0.0, head);
-            part([0.128, 0.385, 0.0], [0.028, 0.092, 0.017], 0.0, head);
-            part([0.165, 0.38, 0.0], [0.012, 0.11, 0.009], 0.0, edge);
-            part([-0.052, 0.39, 0.0], [0.022, 0.032, 0.028], 0.0, dark);
-        }
-        Tool::Hoe => {
-            part([0.0, 0.41, 0.0], [0.034, 0.03, 0.032], 0.0, dark);
-            part([0.075, 0.42, 0.0], [0.055, 0.016, 0.018], 0.0, head);
-            part([0.14, 0.37, 0.0], [0.015, 0.062, 0.075], 0.18, head);
-            part([0.154, 0.305, 0.0], [0.01, 0.016, 0.077], 0.18, edge);
-        }
-        Tool::Can => {}
-        Tool::Bow | Tool::Gun => {}
-    }
 }
 
 /// Seats the held thing in the fist: the end of the arm is at z = -0.17 and its
@@ -498,13 +415,14 @@ fn grip(out: &mut Vec<FxVertex>, arm: Mat4, light: Vec3, block: Block) {
     let v = Vec3::new;
     // Upright in the world whatever the arm does.
     let upright = |at: Vec3| arm * Mat4::from_translation(at) * Mat4::from_rotation_x(-0.4);
+    let named = |prefix: &str| format!("{prefix}/{}", asset_name(block));
     if block == Block::Torch {
         // Held round its lower end, the stick passing through the hand.
         let at = upright(v(-0.012, -0.05, -0.135)) * Mat4::from_rotation_z(0.12);
-        torch_model(out, at, 0.36, light);
+        model::draw_at(out, "items/torch", at, light);
     } else if block.is_bucket() {
         let at = upright(v(-0.02, -0.072, -0.17)) * Mat4::from_rotation_y(0.45);
-        bucket_model(out, at, 0.105, light, block);
+        model::draw_at(out, &named("items"), at, light);
     } else if block.tool().is_some() || block == Block::Stick {
         // Gripped low on the handle, the head up and leaning away, turned so
         // that its shape can be read.
@@ -518,12 +436,7 @@ fn grip(out: &mut Vec<FxVertex>, arm: Mat4, light: Vec3, block: Block) {
                 * Mat4::from_rotation_y(1.2)
         };
         tool_model(out, at, light, block);
-        // Fingers round the front of the handle and a thumb over them.
-        let fist = |out: &mut Vec<FxVertex>, centre: [f32; 3], half: [f32; 3], color| {
-            box_at(out, arm, centre, half, light, color)
-        };
-        fist(out, [-0.012, -0.028, -0.17], [0.078, 0.05, 0.028], [176, 126, 94]);
-        fist(out, [-0.07, 0.012, -0.135], [0.024, 0.024, 0.05], [192, 142, 108]);
+        items::draw_grip(out, arm, light);
     } else if block.is_goods() {
         let at = upright(v(-0.012, -0.02, -0.15)) * Mat4::from_rotation_y(0.5);
         for layer in [-0.008, 0.0, 0.008] {
@@ -531,7 +444,7 @@ fn grip(out: &mut Vec<FxVertex>, arm: Mat4, light: Vec3, block: Block) {
         }
     } else if block.is_material() {
         let at = upright(v(-0.012, 0.03, -0.155)) * Mat4::from_rotation_y(0.6);
-        box_at(out, at, [0.0, 0.0, 0.0], [0.085, 0.028, 0.045], light, block.appearance(0).0);
+        model::draw_at(out, &named("items"), at, light);
     } else if block.is_plant() {
         // The stem runs down into the fist.
         let at = upright(v(-0.01, -0.035, -0.14)) * Mat4::from_rotation_y(-0.35);
@@ -539,77 +452,30 @@ fn grip(out: &mut Vec<FxVertex>, arm: Mat4, light: Vec3, block: Block) {
     } else if block.is_meat() {
         // Gripped by the bone, the meat above the fist.
         let at = upright(v(-0.015, -0.005, -0.145)) * Mat4::from_rotation_y(0.5) * Mat4::from_rotation_z(0.15);
-        meat_model(out, at, 0.082, light, block);
+        model::draw_at(out, &named("items"), at, light);
     } else {
         let at = upright(v(-0.022, 0.052, -0.16)) * Mat4::from_rotation_y(0.62);
-        textured_cube(out, at, 0.088, light, block);
+        cube(out, at, 0.088, light, block);
     }
 }
 
-fn box_at(out: &mut Vec<FxVertex>, at: Mat4, centre: [f32; 3], half: [f32; 3], light: Vec3, color: [u8; 3]) {
-    cuboid(out, at * Mat4::from_translation(Vec3::from(centre)), Vec3::from(half), light, |_| color);
+/// A block as it is held: with its own model if it has one.
+fn cube(out: &mut Vec<FxVertex>, at: Mat4, half: f32, light: Vec3, block: Block) {
+    if block == Block::Chest {
+        let size = Mat4::from_scale(Vec3::splat(half * 2.0)) * Mat4::from_translation(Vec3::new(-0.5, -0.45, -0.5));
+        model::draw_at(out, "blocks/chest", at * size, light);
+    } else {
+        textured_cube(out, at, half, light, block);
+    }
 }
 
-/// A stick of the given length standing on `at`, with a flame that keeps its
-/// own light.
-fn torch_model(out: &mut Vec<FxVertex>, at: Mat4, length: f32, light: Vec3) {
-    let w = length * 0.075;
-    box_at(out, at, [0.0, length * 0.4, 0.0], [w, length * 0.4, w], light, [146, 104, 64]);
-    box_at(out, at, [0.0, length * 0.8, 0.0], [w * 1.25, length * 0.06, w * 1.25], light, [70, 46, 34]);
-    box_at(out, at, [0.0, length * 0.93, 0.0], [w * 1.15, length * 0.1, w * 1.15], Vec3::ONE, [255, 160, 44]);
-    box_at(out, at, [0.0, length * 1.06, 0.0], [w * 0.65, length * 0.07, w * 0.65], Vec3::ONE, [255, 232, 140]);
-}
-
-/// A pail standing on `at`: a floor, four walls, what is in it and a handle.
-fn bucket_model(out: &mut Vec<FxVertex>, at: Mat4, size: f32, light: Vec3, block: Block) {
-    const METAL: [u8; 3] = [176, 186, 200];
-    const DARK: [u8; 3] = [122, 132, 148];
-    const RIM: [u8; 3] = [218, 224, 234];
-    let (s, thin) = (size, size * 0.12);
-    box_at(out, at, [0.0, thin, 0.0], [s * 0.66, thin, s * 0.66], light, DARK);
-    // Two rows of walls, the upper one wider.
-    for (y, r) in [(s * 0.5, s * 0.72), (s * 1.15, s * 0.82)] {
-        let half = s * 0.34;
-        box_at(out, at, [r, y, 0.0], [thin, half, r], light, METAL);
-        box_at(out, at, [-r, y, 0.0], [thin, half, r], light, METAL);
-        box_at(out, at, [0.0, y, r], [r, half, thin], light, DARK);
-        box_at(out, at, [0.0, y, -r], [r, half, thin], light, DARK);
+/// A tool or weapon with its grip at `at` and its handle rising along +y.
+fn tool_model(out: &mut Vec<FxVertex>, at: Mat4, light: Vec3, block: Block) {
+    if matches!(block.tool(), Some((Tool::Bow | Tool::Gun, _))) {
+        weapons::carried(out, at, light, block);
+    } else {
+        model::draw_at(out, &format!("items/{}", asset_name(block)), at, light);
     }
-    let r = s * 0.9;
-    for (x, z, hx, hz) in [(r, 0.0, thin, r), (-r, 0.0, thin, r), (0.0, r, r, thin), (0.0, -r, r, thin)] {
-        box_at(out, at, [x, s * 1.52, z], [hx, thin * 0.7, hz], light, RIM);
-    }
-    let inside = match block {
-        Block::WaterBucket => Some(([64, 140, 230], light)),
-        Block::LavaBucket => Some(([250, 122, 28], Vec3::ONE)),
-        _ => None,
-    };
-    if let Some((color, light)) = inside {
-        box_at(out, at, [0.0, s * 1.3, 0.0], [s * 0.76, thin * 0.5, s * 0.76], light, color);
-    }
-    for side in [-1.0, 1.0] {
-        box_at(out, at, [side * r, s * 1.85, 0.0], [thin * 0.5, s * 0.34, thin * 0.5], light, DARK);
-    }
-    box_at(out, at, [0.0, s * 2.18, 0.0], [r, thin * 0.5, thin * 0.5], light, DARK);
-}
-
-/// A joint on the bone, standing on the bottom of the bone, or a fish centred
-/// on `at`.
-fn meat_model(out: &mut Vec<FxVertex>, at: Mat4, size: f32, light: Vec3, block: Block) {
-    let s = size;
-    let color = block.appearance(0).0;
-    if block == Block::RawFish {
-        box_at(out, at, [0.0, 0.0, 0.0], [s * 1.1, s * 0.45, s * 0.28], light, color);
-        box_at(out, at, [s * 1.35, 0.0, 0.0], [s * 0.3, s * 0.55, s * 0.08], light, [236, 190, 170]);
-        box_at(out, at, [-s * 0.75, s * 0.12, s * 0.29], [s * 0.1, s * 0.1, 0.004], light, [30, 24, 30]);
-        return;
-    }
-    let bone = [250, 244, 228];
-    box_at(out, at, [0.0, s * 0.1, 0.0], [s * 0.15, s * 0.6, s * 0.15], light, bone);
-    box_at(out, at, [0.0, s * 1.3, 0.0], [s * 0.72, s * 0.65, s * 0.55], light, color);
-    box_at(out, at, [0.0, s * 1.55, 0.0], [s * 0.75, s * 0.1, s * 0.58], light, [244, 214, 200]);
-    box_at(out, at, [0.0, s * 2.12, 0.0], [s * 0.15, s * 0.2, s * 0.15], light, bone);
-    box_at(out, at, [0.0, s * 2.4, 0.0], [s * 0.27, s * 0.13, s * 0.2], light, bone);
 }
 
 /// A flat picture standing on `at`, its pixels `cell` wide; `from` is how far
@@ -631,12 +497,16 @@ fn flat_card(out: &mut Vec<FxVertex>, at: Mat4, cell: f32, from: f32, light: Vec
 /// A block or item on its own, centred on `at`; `half` is half a block's width.
 pub fn held_item(out: &mut Vec<FxVertex>, at: Mat4, half: f32, light: Vec3, block: Block) {
     let lowered = |by: f32| at * Mat4::from_translation(Vec3::new(0.0, -by, 0.0));
+    let sized = |to: f32, built: f32| Mat4::from_scale(Vec3::splat(to / built));
+    let name = format!("items/{}", asset_name(block));
     if block == Block::Torch {
-        torch_model(out, lowered(half * 1.2), half * 2.6, light);
+        let at = lowered(half * 1.2) * sized(half * 2.6, items::TORCH_LENGTH);
+        model::draw_at(out, "items/torch", at, light);
     } else if block.is_bucket() {
-        bucket_model(out, lowered(half), half * 0.9, light, block);
+        model::draw_at(out, &name, lowered(half) * sized(half * 0.9, items::BUCKET_SIZE), light);
     } else if block.is_meat() {
-        meat_model(out, lowered(if block == Block::RawFish { 0.0 } else { half }), half * 0.8, light, block);
+        let by = if block == Block::RawFish { 0.0 } else { half };
+        model::draw_at(out, &name, lowered(by) * sized(half * 0.8, items::MEAT_SIZE), light);
     } else if block.tool().is_some() || block == Block::Stick {
         let size = Vec3::splat(half * 6.0);
         let place = at * Mat4::from_rotation_z(-0.5) * Mat4::from_scale(size);
@@ -644,7 +514,7 @@ pub fn held_item(out: &mut Vec<FxVertex>, at: Mat4, half: f32, light: Vec3, bloc
     } else if block.is_plant() || block.is_material() || block.is_goods() {
         flat_card(out, at, half * 2.6 / texture::PLANT_CELLS as f32, -1.3, light, block);
     } else {
-        textured_cube(out, at, half, light, block);
+        cube(out, at, half, light, block);
     }
 }
 
@@ -652,11 +522,7 @@ pub fn held_item(out: &mut Vec<FxVertex>, at: Mat4, half: f32, light: Vec3, bloc
 pub fn arrow(out: &mut Vec<FxVertex>, position: Vec3, velocity: Vec3, light: Vec3) {
     let along = velocity.normalize_or(Vec3::X);
     let at = Mat4::from_translation(position) * Mat4::from_quat(Quat::from_rotation_arc(Vec3::X, along));
-    box_at(out, at, [0.0, 0.0, 0.0], [0.3, 0.012, 0.012], light, [162, 122, 78]);
-    box_at(out, at, [0.34, 0.0, 0.0], [0.045, 0.028, 0.028], light, [164, 166, 174]);
-    for (y, z) in [(0.045, 0.006), (0.006, 0.045)] {
-        box_at(out, at, [-0.26, 0.0, 0.0], [0.07, y, z], light, [228, 226, 214]);
-    }
+    weapons::draw_arrow(out, at * Mat4::from_translation(Vec3::new(-0.34, 0.0, 0.0)), light);
 }
 
 /// Blocks and items lying on the ground, turning and bobbing.

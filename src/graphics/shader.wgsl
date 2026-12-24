@@ -30,6 +30,8 @@ struct Globals {
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var tiles: texture_2d_array<f32>;
 @group(0) @binding(2) var tile_sampler: sampler;
+// The pictures of every model side by side.
+@group(0) @binding(3) var skins: texture_2d<f32>;
 
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
@@ -148,6 +150,8 @@ struct VertexOut {
     @location(6) glow: f32,
     // The picture this face shows, or -1 to use its colour.
     @location(7) @interpolate(flat) layer: i32,
+    // Where on the model atlas, in texels, for faces painted from it.
+    @location(8) skin: vec2<f32>,
 };
 
 // How far the wind pushes a point. It depends only on the position, so
@@ -179,6 +183,11 @@ fn terrain_out(input: VertexIn, matrix: mat4x4<f32>) -> VertexOut {
     out.face = input.light.z & 7u;
     out.layer = select(-1, i32(input.color.r), (input.light.z & 16u) != 0u);
     out.glow = f32(input.light.w) / 15.0;
+    let c = input.color;
+    out.skin = vec2<f32>(f32(c.r * 16u + (c.b & 15u)), f32(c.g * 16u + (c.b >> 4u)));
+    if (input.light.z & 32u) != 0u {
+        out.layer = -2;
+    }
     return out;
 }
 
@@ -261,6 +270,11 @@ fn fs_solid(input: VertexOut) -> @location(0) vec4<f32> {
     return shade(input);
 }
 
+fn skin_at(texel: vec2<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(skins));
+    return textureSampleLevel(skins, tile_sampler, texel / size, 0.0);
+}
+
 fn shade(input: VertexOut) -> vec4<f32> {
     // Sample just inside the block so the texel grid is stable on every face.
     let normal = face_normal(input.face);
@@ -273,6 +287,9 @@ fn shade(input: VertexOut) -> vec4<f32> {
     // Sampled for every pixel, so that neighbours agree on how small to read it.
     let picture = textureSample(tiles, tile_sampler, picture_uv(input), max(input.layer, 0)).rgb;
     var base = select(input.color, picture, input.layer >= 0);
+    if input.layer == -2 {
+        base = skin_at(input.skin).rgb;
+    }
     // Green things change colour with the season. Pines stay as they are.
     if base.g > base.r * 1.08 && base.g > base.b * 1.15 && input.material != 22u {
         let season = globals.moon.y;
@@ -566,6 +583,13 @@ fn vs_fx(@location(0) position: vec3<f32>, @location(1) color: vec4<f32>, @locat
 
 @fragment
 fn fs_fx(input: FxOut) -> @location(0) vec4<f32> {
+    if input.data.z > 1.5 {
+        let texel = skin_at(input.data.xy);
+        if texel.a < 0.5 {
+            discard;
+        }
+        return vec4<f32>(to_linear(texel.rgb * input.color.rgb), 1.0);
+    }
     if input.data.z > 0.5 {
         // Cracks: jagged lines spreading from the middle as `amount` grows.
         let cell = floor(input.data.xy * 16.0);
