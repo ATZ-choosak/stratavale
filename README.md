@@ -82,7 +82,8 @@ animals, rain, wind, thunder and menu clicks. Thunder arrives after the flash.
 ### Your own sounds
 
 Put a `sound-pack.txt` file in the project folder to replace any sound with
-`.ogg` files of your own. It names a folder, then one line for each sound:
+`.ogg` files of your own. It names a folder (a relative one starts from the
+project folder), then one line for each sound:
 
 ```text
 folder=C:/my sounds

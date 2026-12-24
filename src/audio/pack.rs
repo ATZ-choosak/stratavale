@@ -21,9 +21,14 @@ pub struct Pack {
 }
 
 impl Pack {
-    /// Reads the list; without one the pack is empty.
+    /// Reads the list; without one the pack is empty. A relative `folder` is
+    /// taken from where the list is, not from where the game was started.
     pub fn load(list: &Path) -> Self {
-        std::fs::read_to_string(list).map(|text| Self::parse(&text)).unwrap_or_default()
+        let mut pack = std::fs::read_to_string(list).map(|text| Self::parse(&text)).unwrap_or_default();
+        if let Some(beside) = list.parent() {
+            pack.folder = beside.join(&pack.folder);
+        }
+        pack
     }
 
     fn parse(text: &str) -> Self {
