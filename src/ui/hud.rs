@@ -2,6 +2,7 @@
 
 use super::canvas::Canvas;
 use super::*;
+use crate::game::vehicles::Craft;
 
 impl Canvas {
     /// The block seen from above one corner, textured like the real thing,
@@ -147,6 +148,20 @@ impl Canvas {
                 };
                 self.bar(gauge, progress, if progress >= 1.0 { ACCENT } else { WHITE });
             }
+        }
+        if let Some(vehicle) = session.riding.and_then(|i| session.vehicles.get(i)) {
+            let state = match vehicle.kind {
+                _ if vehicle.health <= 0.0 => " - broken, mend with planks",
+                Craft::Cart if !vehicle.ox => " - no cow",
+                _ => "",
+            };
+            let line = format!(
+                "{} {:.0}/{:.0}{state} - Shift to get off",
+                vehicle.kind.name(),
+                vehicle.health,
+                vehicle.kind.strength()
+            );
+            self.centered(y - 26.0 * u, u, &line, DIM);
         }
         if survival {
             self.vitals_card(state);

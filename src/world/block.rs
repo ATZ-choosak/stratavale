@@ -178,6 +178,11 @@ pub enum Block {
     FurCoat,
     Venison,
     RabbitMeat,
+    // Added in 2.1: vehicles.
+    AssemblyBench,
+    WoodWheel,
+    Cart,
+    Boat,
 }
 
 pub use super::crops::{Crop, STAGES};
@@ -250,7 +255,7 @@ pub const GRASS_TOP: [u8; 3] = [108, 128, 72];
 
 impl Block {
     /// All blocks in numeric order, for reading saved games.
-    pub(super) const ALL: [Block; 161] = {
+    pub(super) const ALL: [Block; 165] = {
         use Block::*;
         [
             Air,
@@ -414,11 +419,15 @@ impl Block {
             FurCoat,
             Venison,
             RabbitMeat,
+            AssemblyBench,
+            WoodWheel,
+            Cart,
+            Boat,
         ]
     };
 
     /// Every block a player can hold, in the order the inventory shows them.
-    pub const ITEMS: [Block; 82] = [
+    pub const ITEMS: [Block; 86] = [
         Block::Grass,
         Block::Dirt,
         Block::Stone,
@@ -501,6 +510,10 @@ impl Block {
         Block::FurCoat,
         Block::Venison,
         Block::RabbitMeat,
+        Block::AssemblyBench,
+        Block::WoodWheel,
+        Block::Cart,
+        Block::Boat,
     ];
 
     pub fn from_u8(value: u8) -> Option<Block> {
@@ -601,6 +614,9 @@ impl Block {
                     | Block::Bullet
                     | Block::Hide
                     | Block::FurCoat
+                    | Block::WoodWheel
+                    | Block::Cart
+                    | Block::Boat
             )
     }
 
@@ -677,7 +693,7 @@ impl Block {
 
     /// How many times faster than a bare hand `held` breaks this block.
     pub fn speed_with(self, held: Option<Block>) -> f32 {
-        let wooden = matches!(self, Block::Wood | Block::Planks | Block::Workbench);
+        let wooden = matches!(self, Block::Wood | Block::Planks | Block::Workbench | Block::AssemblyBench);
         match held.and_then(Block::tool) {
             Some((Tool::Pick, tier)) if self.required_pick() > 0 => 1.0 + tier as f32 * 1.2,
             Some((Tool::Axe, tier)) if wooden => 1.0 + tier as f32 * 1.2,
@@ -686,7 +702,7 @@ impl Block {
     }
 
     pub fn is_station(self) -> bool {
-        matches!(self, Block::Workbench | Block::Furnace | Block::Anvil)
+        matches!(self, Block::Workbench | Block::Furnace | Block::Anvil | Block::AssemblyBench)
     }
 
     /// Not a full cube: walked through and stops no light.
@@ -766,6 +782,10 @@ impl Block {
             Block::CopperOre => "Copper ore",
             Block::NiterOre => "Saltpetre ore",
             Block::Rope => "Rope",
+            Block::AssemblyBench => "Assembly bench",
+            Block::WoodWheel => "Wooden wheel",
+            Block::Cart => "Cart",
+            Block::Boat => "Rowing boat",
             Block::Gunpowder => "Gunpowder",
             Block::Arrow => "Arrow",
             Block::Bullet => "Musket ball",
@@ -814,7 +834,7 @@ impl Block {
             Block::Dirt | Block::Grass | Block::Sand | Block::Snow | Block::Gravel | Block::Cactus => Some(0.6),
             _ if self.soil().is_some() => Some(0.6),
             Block::Glass => Some(0.4),
-            Block::Wood | Block::Sandstone | Block::Planks | Block::Workbench => Some(1.3),
+            Block::Wood | Block::Sandstone | Block::Planks | Block::Workbench | Block::AssemblyBench => Some(1.3),
             Block::Stone => Some(1.8),
             Block::Slate => Some(2.5),
             _ => Some(2.8),
@@ -859,6 +879,10 @@ impl Block {
             Block::CopperOre => ([232, 126, 66], MAT_ORE),
             Block::NiterOre => ([232, 230, 206], MAT_ORE),
             Block::Rope => ([180, 160, 104], MAT_PLAIN),
+            Block::AssemblyBench => ([128, 100, 82], MAT_BENCH),
+            Block::WoodWheel => ([150, 108, 68], MAT_PLAIN),
+            Block::Cart => ([156, 112, 70], MAT_PLAIN),
+            Block::Boat => ([140, 96, 58], MAT_PLAIN),
             Block::Gunpowder => ([78, 74, 80], MAT_PLAIN),
             Block::Arrow => ([162, 122, 78], MAT_PLAIN),
             Block::Bullet => ([148, 150, 162], MAT_PLAIN),

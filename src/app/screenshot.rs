@@ -10,6 +10,7 @@ use glam::{IVec3, Vec3};
 use crate::app::cli::Options;
 use crate::game::mobs::{Kind, Mob};
 use crate::game::sky::{Environment, Weather};
+use crate::game::vehicles::{Craft, Vehicle};
 use crate::game::{Mode, Session, Stack};
 use crate::graphics::fx::Debris;
 use crate::graphics::renderer::{self, Renderer};
@@ -82,6 +83,13 @@ fn stage(world: &mut World, session: &mut Session) {
     for _ in 0..60 {
         session.fluids.tick(1.0, world);
     }
+    // A loaded cart behind its cow, and a boat on the pond.
+    let mut cart = Vehicle::new(Craft::Cart, at(5, 1, 3).as_vec3() + Vec3::new(0.5, 0.0, 0.5), -2.2);
+    cart.ox = true;
+    cart.cargo[0] = Some(Stack { block: Block::Corn, count: 24 });
+    cart.cargo[1] = Some(Stack { block: Block::Wood, count: 60 });
+    let boat = Vehicle::new(Craft::Boat, at(7, 0, -5).as_vec3() + Vec3::new(0.5, 0.78, 0.5), 1.2);
+    session.vehicles = vec![cart, boat];
     let animals = [
         (Kind::Pig, 5, -1),
         (Kind::Cow, 7, 2),
@@ -205,9 +213,11 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
                 "pause" => Screen::Paused,
                 "creative" | "backpack" => Screen::Inventory,
                 "hud" => Screen::Playing,
+                "cargo" => Screen::Cargo,
                 "dead" => Screen::Dead,
                 other => return Err(format!("unknown screen {other}")),
             };
+            session.hold_open = (name == "cargo" && !session.vehicles.is_empty()).then_some(0);
             if ui_mode == Mode::Survival {
                 for block in [Block::Dirt, Block::Dirt, Block::Stone, Block::Wood, Block::Grass] {
                     session.inventory.add(block);

@@ -17,6 +17,9 @@ impl App {
                 self.session.work(TICK, &self.world);
             }
         }
+        if std::mem::take(&mut self.session.open_hold) && self.screen == Screen::Playing {
+            self.set_screen(Screen::Cargo);
+        }
         if std::mem::take(&mut self.session.open_station) && self.screen == Screen::Playing {
             self.open_crafting();
         }

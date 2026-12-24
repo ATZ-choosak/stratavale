@@ -68,6 +68,9 @@ impl Session {
             let lesson = match recipe.out {
                 Block::Bow => Some("Hold right mouse to draw, let go to shoot"),
                 Block::Musket => Some("Right click fires, then it reloads. The bang scatters game"),
+                Block::AssemblyBench => Some("Set it down to build carts and boats"),
+                Block::Cart => Some("Right click ground to set it down, then a cow close by"),
+                Block::Boat => Some("Right click water to launch it, again to get in"),
                 _ => None,
             };
             if let Some(lesson) = lesson {

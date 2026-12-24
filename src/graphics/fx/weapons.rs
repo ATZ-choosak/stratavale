@@ -237,7 +237,7 @@ fn fingers(p: &mut Parts, grip: Vec3, wide: f32) {
 pub(super) fn musket_view(out: &mut Vec<FxVertex>, pose: &Pose, shift: Vec3, light: Vec3) {
     let v = Vec3::new;
     let aim = Stance { at: v(0.24, -0.27, -0.72), yaw: 0.1, pitch: 0.075, roll: -0.3 };
-    let load = Stance { at: v(0.24, -0.56, -0.8), yaw: 0.45, pitch: 1.12, roll: -0.5 };
+    let load = Stance { at: v(0.36, -0.5, -0.8), yaw: 1.2, pitch: 0.72, roll: -0.5 };
     // 0 just fired, 1 ready again.
     let t = pose.reload;
     let lowered = smooth(0.07, 0.2, t) * (1.0 - smooth(0.82, 0.96, t));
@@ -291,21 +291,23 @@ pub(super) fn musket_view(out: &mut Vec<FxVertex>, pose: &Pose, shift: Vec3, lig
         let mut flash = Parts { out: &mut *out, at, light: Vec3::ONE };
         for (turn, color) in [(0.0, [255, 190, 70]), (0.8, [255, 232, 150])] {
             let turn = Quat::from_rotation_x(turn + pose.time * 40.0);
-            flash.turned([MUZZLE + 0.09, 0.034, 0.0], [0.08 * size, 0.055 * size, 0.012], turn, color);
-            flash.turned([MUZZLE + 0.06, 0.034, 0.0], [0.05 * size, 0.012, 0.09 * size], turn, color);
+            flash.turned([MUZZLE + 0.15, 0.034, 0.0], [0.15 * size, 0.1 * size, 0.014], turn, color);
+            flash.turned([MUZZLE + 0.06, 0.034, 0.0], [0.09 * size, 0.014, 0.16 * size], turn, color);
         }
         flash.add([0.035, 0.07, 0.06], [0.025 * size; 3], [255, 210, 110]);
     }
 
     arm(out, light, at.transform_point3(TRIGGER_HAND), v(0.55, -0.85, -0.1) + shift);
-    arm(out, light, at.transform_point3(left), v(-0.28, -0.95, -0.55) + shift);
+    // Held at the muzzle, the arm comes in from the side, clear of the view.
+    let shoulder = v(-0.28, -0.95, -0.55).lerp(v(-0.95, -0.7, -0.7), lowered);
+    arm(out, light, at.transform_point3(left), shoulder + shift);
 }
 
 /// The bow, the arrow on it and both arms.
 pub(super) fn bow_view(out: &mut Vec<FxVertex>, pose: &Pose, shift: Vec3, light: Vec3) {
     let v = Vec3::new;
     let rest = Stance { at: v(0.27, -0.27, -0.82), yaw: 0.35, pitch: 0.05, roll: 0.5 };
-    let full = Stance { at: v(0.07, -0.13, -0.92), yaw: 0.07, pitch: 0.06, roll: 0.26 };
+    let full = Stance { at: v(0.06, -0.14, -1.08), yaw: 0.07, pitch: 0.06, roll: 0.26 };
     let draw = pose.aim.clamp(0.0, 1.0);
     let mut stance = rest.mix(full, smooth(0.0, 0.45, draw));
     stance.at += shift;
@@ -335,9 +337,9 @@ pub(super) fn bow_view(out: &mut Vec<FxVertex>, pose: &Pose, shift: Vec3, light:
     // The drawing hand comes to the string, and flies back off it.
     if draw > 0.0 {
         let hand = at.transform_point3(string + v(-0.04, -0.005, 0.015));
-        arm(out, light, hand, v(0.75, -0.65, -0.15) + shift);
+        arm(out, light, hand, v(0.95, -0.65, -0.55) + shift);
     } else if pose.recoil > 0.0 {
         let back = string + v(-PULL - 0.08 * (1.0 - pose.recoil), -0.08 * (1.0 - pose.recoil), 0.12);
-        arm(out, light, at.transform_point3(back), v(0.75, -0.65, -0.15) + shift);
+        arm(out, light, at.transform_point3(back), v(0.95, -0.65, -0.55) + shift);
     }
 }

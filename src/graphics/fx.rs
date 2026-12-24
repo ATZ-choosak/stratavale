@@ -9,7 +9,9 @@ use crate::graphics::texture;
 use crate::noise;
 use crate::world::block::{Block, Tool};
 
+mod vehicles;
 mod weapons;
+pub use vehicles::vehicle;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]

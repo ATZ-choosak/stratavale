@@ -456,3 +456,50 @@ fn a_far_bear_survives_one_ball() {
     let bear = &s.mobs.list[0];
     assert!(bear.health < 30.0 && bear.dying.is_none(), "{}", bear.health);
 }
+
+#[test]
+fn a_boat_is_launched_rowed_and_left() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    for x in 2..30 {
+        for z in -3..=3 {
+            world.set_block(IVec3::new(x, 79, z), Block::Water);
+        }
+    }
+    s.inventory.slots[0] = Some(Stack { block: Block::Boat, count: 1 });
+    s.inventory.selected = 0;
+    s.mobs = mobs::Mobs::default();
+    s.player.pitch = -0.55;
+    hold(&mut s, &mut world, PLACE, 0.05);
+    hold(&mut s, &mut world, Buttons::default(), 0.5);
+    assert_eq!((s.vehicles.len(), s.inventory.count(Block::Boat)), (1, 0));
+    hold(&mut s, &mut world, PLACE, 0.05);
+    assert_eq!(s.riding, Some(0), "right click again gets in");
+    let start = s.vehicles[0].position;
+    for _ in 0..120 {
+        let input = Input { forward: true, ..Input::default() };
+        s.update(input, Buttons::default(), 1.0 / 60.0, &mut world);
+    }
+    assert!(s.vehicles[0].position.x > start.x + 5.0, "{}", s.vehicles[0].position);
+    assert!(s.player.position.distance(s.vehicles[0].position) < 1.0, "the rider goes along");
+    let step_off = Input { descend: true, ..Input::default() };
+    s.update(step_off, Buttons::default(), 1.0 / 60.0, &mut world);
+    assert_eq!(s.riding, None);
+}
+
+#[test]
+fn a_cart_takes_a_cow_and_holds_goods() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    s.mobs = mobs::Mobs::default();
+    s.vehicles.push(Vehicle::new(Craft::Cart, Vec3::new(3.5, 80.0, 0.5), 0.0));
+    s.mobs.list.push(mobs::Mob::new(mobs::Kind::Cow, Vec3::new(5.5, 80.0, 0.5)));
+    s.player.pitch = -0.4;
+    hold(&mut s, &mut world, PLACE, 0.05);
+    assert!(s.vehicles[0].ox && s.mobs.list.is_empty() && s.riding.is_none());
+
+    s.hold_open = Some(0);
+    s.inventory.slots[1] = Some(Stack { block: Block::Stone, count: 5 });
+    s.move_stack(1, crate::game::SLOTS + 2);
+    assert_eq!(s.vehicles[0].cargo[2], Some(Stack { block: Block::Stone, count: 5 }));
+    assert_eq!(s.inventory.count(Block::Stone), 0);
+    assert!(s.vehicles[0].loaded(), "so it cannot be packed up");
+}

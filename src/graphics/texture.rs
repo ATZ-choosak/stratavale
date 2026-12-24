@@ -546,6 +546,76 @@ fn weapon_icon(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
     })
 }
 
+/// The wheel, cart and boat, drawn by hand: rows from the top.
+fn vehicle_icon(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
+    const WHEEL: [&str; 16] = [
+        "................",
+        ".....dWWWWd.....",
+        "...dWWddddWWd...",
+        "..dWd..w...dWd..",
+        "..Wd.w.w..w.dW..",
+        ".dW...www...dWd.",
+        ".Wd....w.....dW.",
+        ".WwwwwbbbwwwwwW.",
+        ".Wd....bb....dW.",
+        ".dW...www...dWd.",
+        "..Wd.w.w.w..dW..",
+        "..dWd..w...dWd..",
+        "...dWWddddWWd...",
+        ".....dWWWWd.....",
+        "................",
+        "................",
+    ];
+    const CART: [&str; 16] = [
+        "................",
+        "................",
+        "................",
+        ".WWWWWWWWWW.....",
+        ".WdwwdwwdwW.....",
+        ".WwwwwwwwwW.....",
+        ".WdwwdwwdwWdd...",
+        ".WWWWWWWWWW..dd.",
+        ".ddddddddddd...d",
+        "...dWWd.........",
+        "..dWwwWd........",
+        "..WwbbwW........",
+        "..WwbbwW........",
+        "..dWwwWd........",
+        "...dWWd.........",
+        "................",
+    ];
+    const BOAT: [&str; 16] = [
+        "................",
+        "................",
+        "................",
+        "..........W.....",
+        ".........Wd.....",
+        "........Wd......",
+        ".WW....Wd....WW.",
+        ".dWWWWWWWWWWWWd.",
+        "..wwwwWdwwwwww..",
+        "..dddWddddddddd.",
+        "...wwwwwwwwww...",
+        "....dddddddd....",
+        "...wW...........",
+        "................",
+        "................",
+        "................",
+    ];
+    let art = match block {
+        Block::Cart => CART,
+        Block::Boat => BOAT,
+        _ => WHEEL,
+    };
+    Some(match art[15 - py].as_bytes()[px] {
+        b'W' => [170, 118, 70],
+        b'w' => [132, 88, 52],
+        b'd' => [88, 58, 36],
+        b'b' => [186, 192, 204],
+        _ => return None,
+    })
+}
+
 /// A watering can seen from the side: brightness, or None outside it.
 fn can(px: usize, py: usize) -> Option<f32> {
     let (x, y) = (px as i32, py as i32);
@@ -589,6 +659,7 @@ fn goods(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
         Block::Coat => ((x.abs() < 3.5 && (-6.0..6.0).contains(&y)) || (x.abs() < 6.5 && (1.0..6.0).contains(&y)))
             .then(|| body(lit))?,
         Block::BakedPotato => round(0.0, 0.0, 6.0, 4.5).then(|| body(lit))?,
+        Block::WoodWheel | Block::Cart | Block::Boat => vehicle_icon(block, px, py),
         // A coil of cord.
         Block::Rope => {
             let ring = |dy: f32| round(0.0, dy, 6.0, 3.0) && !round(0.0, dy, 3.2, 1.2);

@@ -18,7 +18,7 @@ pub const SIZE: usize = 16;
 pub type Picture = Vec<[u8; 4]>;
 
 /// The faces of cube blocks: file name, block and the y of the face's normal.
-const FACES: [(&str, Block, i32); 35] = [
+const FACES: [(&str, Block, i32); 37] = [
     ("bedrock", Block::Bedrock, 0),
     ("slate", Block::Slate, 0),
     ("stone", Block::Stone, 0),
@@ -54,6 +54,8 @@ const FACES: [(&str, Block, i32); 35] = [
     ("farmland_fish_wet", Block::FarmRichWet, 1),
     ("bedrock_top", Block::Bedrock, 1),
     ("saltpetre_ore", Block::NiterOre, 0),
+    ("assembly_top", Block::AssemblyBench, 1),
+    ("assembly_side", Block::AssemblyBench, 0),
 ];
 
 /// Plants drawn as crossed cards, which use their item picture in the world.
@@ -74,10 +76,10 @@ pub fn layer(block: Block, face_y: i32) -> Option<u8> {
             }
         }
         Block::Grass if face_y < 0 => (Block::Dirt, 0),
-        Block::Grass | Block::Workbench | Block::Furnace => {
+        Block::Grass | Block::Workbench | Block::Furnace | Block::AssemblyBench => {
             // The bench shows its side underneath; the furnace its top.
             let face = match (block, face_y) {
-                (Block::Workbench, -1) => 0,
+                (Block::Workbench | Block::AssemblyBench, -1) => 0,
                 (Block::Furnace, -1) => 1,
                 _ => face_y,
             };
@@ -87,8 +89,10 @@ pub fn layer(block: Block, face_y: i32) -> Option<u8> {
         Block::Bedrock => (block, (face_y == 1) as i32),
         _ => (block, 0),
     };
-    let face_y = if matches!(block, Block::Grass | Block::Workbench | Block::Furnace | Block::Wood | Block::Bedrock)
-        || block.soil().is_some()
+    let face_y = if matches!(
+        block,
+        Block::Grass | Block::Workbench | Block::Furnace | Block::Wood | Block::Bedrock | Block::AssemblyBench
+    ) || block.soil().is_some()
     {
         face_y
     } else {

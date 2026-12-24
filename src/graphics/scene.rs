@@ -2,6 +2,7 @@
 
 use glam::{IVec3, Vec3};
 
+use crate::game::mobs::{Kind, Mob};
 use crate::game::sky::{Environment, SkyState, Weather};
 use crate::game::{DRAW_SECONDS, Mode, RELOAD_SECONDS, Session};
 use crate::graphics::fx::{self, Debris, Fall, FxVertex};
@@ -247,6 +248,22 @@ pub fn compose(input: Inputs) -> Scene {
         models::mob(&mut entities, mob, light, time, far);
     }
 
+    for (i, v) in session.vehicles.iter().enumerate() {
+        let at = v.position.floor().as_ivec3();
+        let covered = (at.y + 2..HEIGHT).any(|y| world.block(IVec3::new(at.x, y, at.z)).is_opaque());
+        let light = if covered { open_air * 0.45 } else { open_air };
+        let ridden = session.riding == Some(i);
+        fx::vehicle(&mut entities, v, ridden, light.max(Vec3::splat(0.18)));
+        if v.ox {
+            // The cow walks between the shafts as the wheels turn.
+            let mut cow = Mob::new(Kind::Cow, v.position + v.forward() * 1.8);
+            cow.yaw = v.yaw;
+            cow.heading = v.yaw;
+            cow.walk = v.travel * 4.0;
+            cow.gait = (v.speed.abs() / 3.0).min(1.0);
+            models::mob(&mut entities, &cow, light, time, false);
+        }
+    }
     for arrow in &session.arrows {
         // Not while it is still at the eye.
         if arrow.age > 0.03 {

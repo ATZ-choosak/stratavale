@@ -64,6 +64,8 @@ pub enum Screen {
     Inventory,
     Crafting,
     Achievements,
+    /// What a cart or boat carries.
+    Cargo,
     Dead,
 }
 
@@ -262,6 +264,7 @@ pub fn draw(state: &UiState, width: u32, height: u32) -> Frame {
             }
         }
         Screen::Inventory => c.inventory_screen(state),
+        Screen::Cargo => c.cargo_screen(state),
         Screen::Crafting => c.crafting_screen(state),
         Screen::Achievements => c.achievements_screen(state),
         Screen::Title => c.title_screen(state),
@@ -317,7 +320,9 @@ mod tests {
     fn menus_fit_on_screen_and_buttons_do_not_overlap() {
         use Screen::*;
         for (w, h) in [(640, 360), (1280, 720), (1920, 1080), (800, 900)] {
-            for screen in [Title, Worlds, Create, Settings, Controls, Paused, Inventory, Crafting, Achievements, Dead] {
+            for screen in
+                [Title, Worlds, Create, Settings, Controls, Paused, Inventory, Crafting, Achievements, Cargo, Dead]
+            {
                 for mode in [Mode::Survival, Mode::Creative] {
                     let f = frame(screen, mode, w, h);
                     for (i, (a, _)) in f.buttons.iter().enumerate() {

@@ -16,6 +16,7 @@ pub enum Station {
     Workbench,
     Furnace,
     Anvil,
+    Assembly,
 }
 
 impl Station {
@@ -25,6 +26,7 @@ impl Station {
             Station::Workbench => "Workbench",
             Station::Furnace => "Furnace",
             Station::Anvil => "Anvil",
+            Station::Assembly => "Assembly bench",
         }
     }
 
@@ -34,6 +36,7 @@ impl Station {
             Station::Workbench => Some(Block::Workbench),
             Station::Furnace => Some(Block::Furnace),
             Station::Anvil => Some(Block::Anvil),
+            Station::Assembly => Some(Block::AssemblyBench),
         }
     }
 }
@@ -81,7 +84,7 @@ const fn recipe(
     Recipe { out, count, needs, station, category }
 }
 
-pub const RECIPES: [Recipe; 35] = {
+pub const RECIPES: [Recipe; 39] = {
     use Block::*;
     use Category::*;
     use Station as S;
@@ -125,6 +128,11 @@ pub const RECIPES: [Recipe; 35] = {
         recipe(FurCoat, 1, &[(Hide, 4), (Rope, 1)], S::Workbench, Hunting),
         recipe(SmokedMeat, 1, &[(Venison, 1)], S::Furnace, Food),
         recipe(SmokedMeat, 1, &[(RabbitMeat, 1)], S::Furnace, Food),
+        // Added in 2.1.
+        recipe(AssemblyBench, 1, &[(Planks, 20), (IronIngot, 4)], S::Workbench, Stations),
+        recipe(WoodWheel, 1, &[(Planks, 6), (Stick, 2)], S::Workbench, Tools),
+        recipe(Cart, 1, &[(Planks, 16), (Rope, 4), (WoodWheel, 2)], S::Assembly, Tools),
+        recipe(Boat, 1, &[(Planks, 12)], S::Assembly, Tools),
     ]
 };
 
@@ -137,7 +145,8 @@ impl Recipe {
             Block::Workbench | Block::Glass | Block::BakedPotato => 3.0,
             Block::CopperIngot | Block::IronIngot => 4.0,
             Block::Rope | Block::Arrow => 2.0,
-            Block::Anvil | Block::Musket => 7.0,
+            Block::Anvil | Block::Musket | Block::AssemblyBench => 7.0,
+            Block::Cart | Block::Boat => 9.0,
             _ => 5.0,
         }
     }
@@ -170,11 +179,11 @@ pub fn where_found(block: Block) -> &'static str {
 
 /// Which stations are within reach of someone at `p`.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub struct Stations([bool; 3]);
+pub struct Stations([bool; 4]);
 
 impl Stations {
     pub fn around(terrain: &impl Terrain, p: IVec3) -> Self {
-        let mut found = [false; 3];
+        let mut found = [false; 4];
         for y in -3..=3 {
             for z in -NEAR..=NEAR {
                 for x in -NEAR..=NEAR {
@@ -182,6 +191,7 @@ impl Stations {
                         Block::Workbench => found[0] = true,
                         Block::Furnace => found[1] = true,
                         Block::Anvil => found[2] = true,
+                        Block::AssemblyBench => found[3] = true,
                         _ => {}
                     }
                 }
@@ -192,7 +202,8 @@ impl Stations {
 
     pub fn has(self, station: Station) -> bool {
         station.block().is_none_or(|block| {
-            let i = [Block::Workbench, Block::Furnace, Block::Anvil].iter().position(|&b| b == block);
+            let i =
+                [Block::Workbench, Block::Furnace, Block::Anvil, Block::AssemblyBench].iter().position(|&b| b == block);
             i.is_some_and(|i| self.0[i])
         })
     }
@@ -282,7 +293,7 @@ mod tests {
                     if let Some((crate::world::block::Tool::Pick, tier)) = r.out.tool() {
                         pick = pick.max(tier);
                     }
-                    for s in [Station::Workbench, Station::Furnace, Station::Anvil] {
+                    for s in [Station::Workbench, Station::Furnace, Station::Anvil, Station::Assembly] {
                         if s.block() == Some(r.out) {
                             stations.push(s);
                         }

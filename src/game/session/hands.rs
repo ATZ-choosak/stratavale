@@ -26,6 +26,10 @@ impl Session {
         self.attack_wait -= dt;
         self.placing = false;
         self.start_swing();
+        if self.knock(terrain) {
+            self.mining = None;
+            return;
+        }
         // An animal in front of the block takes the blow instead.
         let (eye, look) = (self.player.eye(), self.player.look_direction());
         let wall = self
@@ -151,7 +155,7 @@ impl Session {
 
     /// Tosses a whole stack, when it is dragged out of the inventory.
     pub fn throw_slot(&mut self, index: usize) {
-        if let Some(Stack { block, count }) = self.inventory.slots[index].take() {
+        if let Some(Stack { block, count }) = self.stack_mut(index).and_then(Option::take) {
             // Each item is drawn on its own, so a big stack flies out in part.
             for _ in 0..count.min(64) {
                 self.launch(block);
@@ -238,6 +242,11 @@ impl Session {
         // Letting go lifts any wait left from a station or a bad season.
         if !held {
             self.place_wait = 0.0;
+        }
+        if fresh && self.use_vehicle(terrain) {
+            // Nothing more happens until the button is let go.
+            self.place_wait = f32::INFINITY;
+            return;
         }
         if self.wield(held, fresh, dt, terrain) {
             return;

@@ -14,6 +14,7 @@ use super::progress::{GameEvent, Progress};
 use super::season::Season;
 use super::sky::Weather;
 use super::terrain::raycast_until;
+use super::vehicles::{Craft, Vehicle};
 use super::{FELT, HUNGRY, Hit, Inventory, MAX_FOOD, Mode, Stack, Terrain, Vitals, raycast};
 use crate::noise;
 use crate::world::block::{Block, Feed, Fluid, Tool};
@@ -25,6 +26,7 @@ use crate::world::supported;
 mod crafting;
 mod farming;
 mod hands;
+mod riding;
 mod weapons;
 
 pub use crafting::{Made, Making};
@@ -100,6 +102,12 @@ pub struct Session {
     pub broken: Vec<(IVec3, Block)>,
     pub mobs: Mobs,
     pub drops: Drops,
+    pub vehicles: Vec<Vehicle>,
+    /// The vehicle being ridden.
+    pub riding: Option<usize>,
+    /// The vehicle whose hold is being looked into, and a wish to show it.
+    pub hold_open: Option<usize>,
+    pub open_hold: bool,
     /// Arrows in the air.
     pub arrows: Vec<Arrow>,
     /// How long the bow has been drawn, 0 when it is not.
@@ -164,6 +172,10 @@ impl Session {
             broken: Vec::new(),
             mobs: Mobs::default(),
             drops: Drops::default(),
+            vehicles: Vec::new(),
+            riding: None,
+            hold_open: None,
+            open_hold: false,
             arrows: Vec::new(),
             draw: 0.0,
             recoil: 0.0,
@@ -207,14 +219,18 @@ impl Session {
         match command.action {
             Action::Craft(index) => return self.craft(index),
             Action::Pin(block) => self.progress.pinned = block,
-            Action::MoveSlot(from, to) => self.inventory.move_slot(from, to),
+            Action::MoveSlot(from, to) => self.move_stack(from, to),
             Action::FillSlot(slot, block) => {
                 if self.mode != Mode::Creative {
                     return false;
                 }
                 self.inventory.slots[slot] = Some(Stack { block, count: 1 });
             }
-            Action::ClearSlot(slot) => self.inventory.slots[slot] = None,
+            Action::ClearSlot(slot) => {
+                if let Some(slot) = self.stack_mut(slot) {
+                    *slot = None;
+                }
+            }
             Action::ThrowSlot(slot) => self.throw_slot(slot),
             Action::ThrowHeld => self.throw_held(),
             Action::ToggleFlight => self.toggle_flight(),
@@ -230,13 +246,14 @@ impl Session {
     }
 
     pub fn toggle_flight(&mut self) {
-        if self.mode == Mode::Creative {
+        if self.mode == Mode::Creative && self.riding.is_none() {
             self.player.flying = !self.player.flying;
             self.player.velocity = Vec3::ZERO;
         }
     }
 
     pub fn respawn(&mut self, spawn: Vec3) {
+        self.riding = None;
         self.player.teleport(spawn);
         self.vitals = Vitals::default();
         self.mining = None;
@@ -278,6 +295,10 @@ impl Session {
         let stride = self.stride;
         let mut input = input;
         let survival = self.mode == Mode::Survival;
+        // A fresh press of the crouch key steps off.
+        if input.descend && !self.sneaking && self.riding.is_some() {
+            self.dismount(terrain);
+        }
         self.sneaking = input.descend;
         self.progress.tick(dt);
         if survival {
@@ -290,9 +311,11 @@ impl Session {
         if self.sneaking && self.player.on_ground {
             self.player.pace *= 0.4;
         }
-        let fallen = self.player.update(input, dt, &|p| terrain.block(p));
+        let riding = self.riding.is_some();
+        let fallen = if riding { 0.0 } else { self.player.update(input, dt, &|p| terrain.block(p)) };
+        self.roll_vehicles(input, dt, terrain);
 
-        let speed = self.player.velocity.with_y(0.0).length();
+        let speed = if riding { 0.0 } else { self.player.velocity.with_y(0.0).length() };
         if self.player.on_ground && !self.player.flying && speed > 0.5 {
             self.bob_phase = (self.bob_phase + speed * dt * 1.7).rem_euclid(std::f32::consts::TAU);
             self.stride = (self.stride + speed * dt * 3.9).rem_euclid(std::f32::consts::TAU);
@@ -325,7 +348,7 @@ impl Session {
             self.vitals.digest(dt, effort * heat);
             let torch = self.inventory.selected_block() == Some(Block::Torch);
             self.around = climate::surroundings(terrain, self.player.position, self.air, torch);
-            let swimming = feet.is_water() || waist.is_water();
+            let swimming = !riding && (feet.is_water() || waist.is_water());
             // A coat carried is a coat worn, and fur is the warmer of the two.
             let coat = if self.inventory.count(Block::FurCoat) > 0 {
                 0.6
@@ -346,8 +369,12 @@ impl Session {
         }
 
         self.pass_time(dt, terrain);
+        // A rumbling cart carries a long way; oars are quiet.
+        let driven = self.riding.and_then(|i| self.vehicles.get(i)).filter(|v| v.speed.abs() > 0.5);
         self.mobs.stir = if !survival {
             0.0
+        } else if let Some(v) = driven {
+            if v.kind == Craft::Cart { 12.0 } else { 5.0 }
         } else if speed < 0.5 {
             3.0
         } else if self.sneaking {
@@ -395,7 +422,7 @@ impl Session {
             self.notice(GameEvent::Burned);
         }
         let afloat = terrain.block((feet + Vec3::Y * 0.6).floor().as_ivec3()).is_water();
-        let swimming = afloat && !self.player.on_ground && !self.player.flying;
+        let swimming = !riding && afloat && !self.player.on_ground && !self.player.flying;
         self.swim = (self.swim + if swimming { dt * 4.0 } else { -dt * 5.0 }).clamp(0.0, 1.0);
         if self.swim > 0.0 {
             // Treading water is slow; a swimmer under way strokes faster.
@@ -412,11 +439,11 @@ impl Session {
         if self.player.on_ground && !grounded && sinking < -7.0 && under.is_solid() {
             self.cues.push((Cue::Land(under), None));
         }
-        if wet && !was_wet && sinking < -2.0 {
+        if !riding && wet && !was_wet && sinking < -2.0 {
             self.cues.push((Cue::Splash, None));
         }
         self.stroke_wait -= dt;
-        if wet && !self.player.on_ground && self.player.velocity.length() > 1.5 && self.stroke_wait <= 0.0 {
+        if !riding && wet && !self.player.on_ground && self.player.velocity.length() > 1.5 && self.stroke_wait <= 0.0 {
             self.stroke_wait = 0.75;
             self.cues.push((Cue::Stroke, None));
         }

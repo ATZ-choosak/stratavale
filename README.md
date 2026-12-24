@@ -37,7 +37,7 @@ where every key can be changed. A volume of 0 turns that sound off.
 | Left Ctrl | Sprint |
 | F, or Space twice | Toggle flying (creative only) |
 | Left mouse | Break block (hold in survival), hit an animal |
-| Right mouse | Place block, fill or empty a bucket, draw a bow, fire a musket |
+| Right mouse | Place block, fill or empty a bucket, draw a bow, fire a musket, get on a cart or boat |
 | Middle mouse | Pick the block you look at (creative) |
 | 1-9, mouse wheel | Choose a hotbar slot |
 | E | Inventory (creative) or backpack (survival); drag items to move them |
@@ -123,6 +123,23 @@ less, and creeping (Left Shift) or standing still lets you get close.
   gunpowder; gunpowder and a copper ingot make musket balls.
 - **Hides:** deer, cows and bears leave them. Four and a rope make a fur coat,
   warmer than the cotton one.
+
+## Carts and boats
+
+Make an assembly bench (20 planks and 4 iron ingots at a workbench) to build
+them beside it.
+
+- **Cart:** 16 planks, 4 rope and 2 wooden wheels. Set it on the ground and
+  right click it with a cow close by to hitch the cow. The cow eats tall grass,
+  corn, greens or rice from the hold or your pack. Without a cow it can only be
+  pushed slowly. Gravel and planks are fast going; snow and rain-soaked ground
+  are slow.
+- **Rowing boat:** 12 planks. Set it on water and right click to get in.
+
+W and S drive, A and D steer, and Shift gets off. Shift and right click opens
+the hold (27 slots on a cart, 18 on a boat). A long fall cracks a vehicle: right
+click it with planks to mend it. Three left clicks pack up an empty, mended one.
+Vehicles and their loads are saved with the world.
 
 ## Speed
 

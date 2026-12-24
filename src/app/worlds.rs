@@ -39,6 +39,7 @@ impl App {
         meta.pinned = session.progress.pinned;
         meta.selected = session.inventory.selected;
         meta.slots = session.inventory.slots.iter().enumerate().filter_map(|(i, s)| s.map(|s| (i, s))).collect();
+        meta.vehicles = session.vehicles.clone();
         let edits: Vec<_> = self.world.edits().collect();
         self.message = match self.store.write(dir, &meta, &edits) {
             Ok(()) => String::new(),
@@ -76,6 +77,7 @@ impl App {
         if session.vitals.dead() {
             session.respawn(self.spawn);
         }
+        session.vehicles = meta.vehicles;
         session.heat = meta.heat;
         session.can_water = meta.water;
         session.progress.goals = meta.goals;

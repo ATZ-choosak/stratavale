@@ -27,7 +27,7 @@ impl App {
             Screen::Create => self.set_screen(Screen::Worlds),
             Screen::Settings => self.set_screen(self.settings_return),
             Screen::Controls => self.set_screen(Screen::Settings),
-            Screen::Paused | Screen::Inventory | Screen::Crafting => self.set_screen(Screen::Playing),
+            Screen::Paused | Screen::Inventory | Screen::Crafting | Screen::Cargo => self.set_screen(Screen::Playing),
             Screen::Achievements => self.set_screen(Screen::Paused),
             Screen::Playing => self.set_screen(Screen::Paused),
             Screen::Title | Screen::Dead => {}
@@ -151,6 +151,10 @@ impl App {
 
     /// The button went down on something in the inventory.
     fn grab(&mut self, action: Action) {
+        let held = match action {
+            Action::Slot(index) => self.session.stack(index),
+            _ => None,
+        };
         let inventory = &mut self.session.inventory;
         self.dragging = match action {
             Action::Take(block) => Some(Drag::New(block)),
@@ -159,7 +163,7 @@ impl App {
                 if self.session.mode == Mode::Creative && index < HOTBAR {
                     inventory.selected = index;
                 }
-                inventory.slots[index].map(|_| Drag::Slot(index))
+                held.map(|_| Drag::Slot(index))
             }
             _ => return,
         };
@@ -249,7 +253,7 @@ impl App {
                 Some(Bind::View) => self.perspective = self.perspective.next(),
                 Some(Bind::Inventory) => match self.screen {
                     Screen::Playing => self.set_screen(Screen::Inventory),
-                    Screen::Inventory | Screen::Crafting => self.set_screen(Screen::Playing),
+                    Screen::Inventory | Screen::Crafting | Screen::Cargo => self.set_screen(Screen::Playing),
                     _ => {}
                 },
                 Some(Bind::Craft) => match self.screen {

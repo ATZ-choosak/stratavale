@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use glam::{IVec3, Vec3};
 
 use crate::game::sky::Weather;
+use crate::game::vehicles::{Craft, Vehicle};
 use crate::game::{Mode, SLOTS, Stack};
 use crate::noise;
 use crate::storage::settings::Settings;
@@ -37,6 +38,8 @@ pub struct WorldMeta {
     pub air: f32,
     pub selected: usize,
     pub slots: Vec<(usize, Stack)>,
+    /// Carts and boats, with what they carry.
+    pub vehicles: Vec<Vehicle>,
     pub food: f32,
     /// Days gone by.
     pub day: u32,
@@ -70,6 +73,7 @@ impl WorldMeta {
             air: 10.0,
             selected: 0,
             slots: Vec::new(),
+            vehicles: Vec::new(),
             food: 20.0,
             day: 0,
             terrain: TERRAIN,
@@ -108,6 +112,13 @@ impl WorldMeta {
         }
         for (slot, stack) in &self.slots {
             text += &format!("slot={slot},{},{}\n", stack.block as u8, stack.count);
+        }
+        for (i, v) in self.vehicles.iter().enumerate() {
+            let (p, item) = (v.position, v.kind.item() as u8);
+            text += &format!("vehicle={item},{},{},{},{},{},{}\n", p.x, p.y, p.z, v.yaw, v.health, v.ox as u8);
+            for (slot, stack) in v.cargo.iter().enumerate().filter_map(|(s, c)| c.map(|c| (s, c))) {
+                text += &format!("cargo={i},{slot},{},{}\n", stack.block as u8, stack.count);
+            }
         }
         text
     }
@@ -162,6 +173,29 @@ impl WorldMeta {
                         && count > 0
                     {
                         meta.slots.push((slot as usize, Stack { block, count }));
+                    }
+                }
+                "vehicle" => {
+                    let parts: Vec<f32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [item, x, y, z, yaw, health, ox] = parts[..]
+                        && let Some(kind) = Block::from_u8(item as u8).and_then(Craft::of)
+                    {
+                        let mut vehicle = Vehicle::new(kind, Vec3::new(x, y, z), yaw);
+                        vehicle.health = health;
+                        vehicle.ox = ox > 0.0;
+                        meta.vehicles.push(vehicle);
+                    }
+                }
+                // Follows the line of the vehicle it is in.
+                "cargo" => {
+                    let parts: Vec<u32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [vehicle, slot, id, count] = parts[..]
+                        && let Some(vehicle) = meta.vehicles.get_mut(vehicle as usize)
+                        && let Some(into) = vehicle.cargo.get_mut(slot as usize)
+                        && let Some(block) = u8::try_from(id).ok().and_then(Block::from_u8)
+                        && count > 0
+                    {
+                        *into = Some(Stack { block, count });
                     }
                 }
                 _ => {}
@@ -339,6 +373,10 @@ mod tests {
         meta.position = Some(Vec3::new(1.5, 70.0, -3.5));
         meta.slots = vec![(3, Stack { block: Block::Lava, count: 7 })];
         meta.weather = Weather::Storm;
+        let mut cart = Vehicle::new(Craft::Cart, Vec3::new(2.0, 70.0, -8.5), 1.25);
+        (cart.ox, cart.health) = (true, 12.0);
+        cart.cargo[26] = Some(Stack { block: Block::Corn, count: 40 });
+        meta.vehicles = vec![Vehicle::new(Craft::Boat, Vec3::ZERO, 0.0), cart];
         let edits = vec![(IVec3::new(-20, 5, 300), Block::Water3), (IVec3::ZERO, Block::Air)];
         store.write(&dir, &meta, &edits).unwrap();
 

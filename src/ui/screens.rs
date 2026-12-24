@@ -2,6 +2,7 @@
 
 use super::canvas::Canvas;
 use super::*;
+use crate::game::SLOTS;
 
 impl Canvas {
     pub(super) fn title_screen(&mut self, state: &UiState) {
@@ -130,6 +131,49 @@ impl Canvas {
         self.centered(self.height - 14.0 * u, u, &help, DIM);
     }
 
+    /// The hold of a cart or boat above the backpack; drag between them.
+    pub(super) fn cargo_screen(&mut self, state: &UiState) {
+        let u = self.unit;
+        let session = state.session;
+        let top = (self.height * 0.5 - 124.0 * u).round();
+        let panel = Rect { x: (self.width / 2.0 - 132.0 * u).round(), y: top, w: 264.0 * u, h: 248.0 * u };
+        self.window(panel);
+        self.frame.panel = Some(panel);
+        let vehicle = session.hold_open.and_then(|i| session.vehicles.get(i));
+        let (title, holds) = vehicle.map_or(("Hold", 0), |v| (v.kind.name(), v.kind.holds()));
+        self.centered(top + 8.0 * u, u, &title.to_uppercase(), WHITE);
+        let lifted = match state.dragging {
+            Some(Drag::Slot(i)) => Some(i),
+            _ => None,
+        };
+        let left = ((self.width - 9.0 * 24.0 * u - 8.0 * 3.0 * u) / 2.0).round();
+        for i in 0..holds {
+            let r = Rect {
+                x: left + (i % 9) as f32 * 27.0 * u,
+                y: top + (22.0 + (i / 9) as f32 * 27.0) * u,
+                w: 24.0 * u,
+                h: 24.0 * u,
+            };
+            let content = session.stack(SLOTS + i).map(|s| (s.block, Some(s.count)));
+            self.slot(r, content, lifted == Some(SLOTS + i));
+            self.frame.buttons.push((r, Action::Slot(SLOTS + i)));
+        }
+        self.centered(top + 106.0 * u, u, "Backpack", DIM);
+        for row in 0..3 {
+            let y = top + (118.0 + row as f32 * 27.0) * u;
+            self.slot_row(y, HOTBAR * (row + 1), &session.inventory, true, lifted);
+        }
+        let selected = Some(session.inventory.selected);
+        self.slot_row(top + 204.0 * u, 0, &session.inventory, true, lifted.or(selected));
+        self.centered(top + 236.0 * u, u, "Drag to load and unload", DIM);
+        if let Some(Drag::Slot(i)) = state.dragging
+            && let Some(stack) = session.stack(i)
+        {
+            let side = 20.0 * u;
+            self.block_icon(self.mouse.0 - side / 2.0, self.mouse.1 - side / 2.0, side, stack.block);
+        }
+    }
+
     pub(super) fn inventory_screen(&mut self, state: &UiState) {
         let u = self.unit;
         let inventory = &state.session.inventory;
@@ -137,7 +181,7 @@ impl Canvas {
         // The catalogue of creative is taller than the backpack.
         let tall = if creative { 236.0 } else { 200.0 };
         let top = (self.height * 0.5 - tall / 2.0 * u).round();
-        let half = if creative { 197.0 } else { 132.0 };
+        let half = if creative { 211.0 } else { 132.0 };
         let panel = Rect { x: (self.width / 2.0 - half * u).round(), y: top, w: 2.0 * half * u, h: tall * u };
         self.window(panel);
         self.frame.panel = Some(panel);
@@ -154,16 +198,16 @@ impl Canvas {
         let mut hovered = None;
         let hotbar_y = if creative {
             let (side, gap) = (24.0 * u, 3.0 * u);
-            let left = ((self.width - 14.0 * side - 13.0 * gap) / 2.0).round();
+            let left = ((self.width - 15.0 * side - 14.0 * gap) / 2.0).round();
             for (i, &block) in Block::ITEMS.iter().enumerate() {
-                let r = Rect { x: left + (i % 14) as f32 * (side + gap), y: row_y(i / 14), w: side, h: side };
+                let r = Rect { x: left + (i % 15) as f32 * (side + gap), y: row_y(i / 15), w: side, h: side };
                 self.slot(r, Some((block, None)), false);
                 self.frame.buttons.push((r, Action::Take(block)));
                 if r.contains(self.mouse) {
                     hovered = Some(block);
                 }
             }
-            row_y(Block::ITEMS.len().div_ceil(14)) + 6.0 * u
+            row_y(Block::ITEMS.len().div_ceil(15)) + 6.0 * u
         } else {
             for row in 0..3 {
                 self.slot_row(row_y(row), HOTBAR * (row + 1), inventory, true, lifted);

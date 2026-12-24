@@ -14,6 +14,7 @@ pub mod season;
 mod session;
 pub mod sky;
 mod terrain;
+pub mod vehicles;
 mod vitals;
 
 pub use cue::Cue;
