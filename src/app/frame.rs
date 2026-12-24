@@ -2,8 +2,29 @@
 
 use super::*;
 
+/// Seconds in one step of the game, the same on every machine.
+const TICK: f32 = 1.0 / 60.0;
+
 impl App {
-    /// Advances the game by one frame.
+    /// Takes as many whole steps as the time that has passed calls for.
+    pub(super) fn advance(&mut self, dt: f32) {
+        self.owed += dt;
+        while self.owed >= TICK {
+            self.owed -= TICK;
+            self.previous = self.session.player.position;
+            self.simulate(TICK);
+        }
+        if std::mem::take(&mut self.session.open_station) && self.screen == Screen::Playing {
+            self.open_crafting();
+        }
+    }
+
+    pub(super) fn open_crafting(&mut self) {
+        self.session.survey(&self.world);
+        self.set_screen(Screen::Crafting);
+    }
+
+    /// One step of the game.
     pub(super) fn simulate(&mut self, dt: f32) {
         if self.screen != Screen::Playing || !self.world.is_loaded(self.session.player.position) {
             return;
@@ -18,6 +39,8 @@ impl App {
             self.placed = true;
         }
         self.environment.update(dt, self.settings.day_cycle, self.seed);
+        let daylight = self.environment.sky().daylight;
+        self.session.air = Air { daylight, weather: self.environment.weather, rain: self.environment.rain };
         self.session.update(self.input, self.buttons, dt, &mut self.world);
         for (cell, block) in self.session.broken.drain(..) {
             self.debris.burst(cell, block);
@@ -35,6 +58,17 @@ impl App {
         if self.session.mode == Mode::Survival && self.session.vitals.dead() {
             self.set_screen(Screen::Dead);
         }
+    }
+
+    /// Eases the lens flare and the snow of cold country toward what the
+    /// player's surroundings call for.
+    fn weather_effects(&mut self, dt: f32) {
+        let eye = self.session.player.eye();
+        let sun = self.environment.sky().sun_direction;
+        let shown = scene::sun_on_lens(&self.world, eye, sun) * (1.0 - self.environment.rain);
+        self.flare += (shown - self.flare) * (dt * 7.0).min(1.0);
+        let snowy = scene::snowy(&self.world, eye.x.floor() as i32, eye.z.floor() as i32) as u32 as f32;
+        self.flurry += (snowy - self.flurry) * (dt / 2.0).min(1.0);
     }
 
     pub(super) fn redraw(&mut self) {
@@ -58,14 +92,21 @@ impl App {
                 }
             }
         }
-        self.simulate(dt);
-        self.listen();
+        self.advance(dt);
+        self.listen(dt);
+        self.weather_effects(dt);
 
         let camera = menu.then(|| {
             let (yaw, pitch) = (time * 0.05, -0.3_f32);
             let direction = Vec3::new(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos());
             (focus + Vec3::new(0.0, 16.0, 0.0), direction)
         });
+        // Draw the player part way between the last two steps, so motion stays
+        // smooth whatever the screen's refresh rate. Jumps are not blended.
+        let stepped = self.session.player.position;
+        if self.screen == Screen::Playing && stepped.distance_squared(self.previous) < 1.0 {
+            self.session.player.position = self.previous.lerp(stepped, self.owed / TICK);
+        }
         let scene = scene::compose(scene::Inputs {
             world: &self.world,
             session: &self.session,
@@ -75,8 +116,11 @@ impl App {
             time,
             headlamp: self.headlamp,
             perspective: self.perspective,
+            flare: if menu { 0.0 } else { self.flare },
+            flurry: self.flurry,
             camera,
         });
+        self.session.player.position = stepped;
 
         let Some(graphics) = &mut self.graphics else { return };
         let worlds: Vec<(String, Mode)> = self.worlds.iter().map(|(_, m)| mode_of(m)).collect();
@@ -89,12 +133,16 @@ impl App {
             armed: self.armed,
             form: &self.form,
             mouse: if self.captured { (-1.0, -1.0) } else { self.mouse },
-            held_slot: self.held_slot,
+            dragging: self.dragging,
+            rebinding: self.rebinding,
+            time,
             weather: self.environment.weather,
             time_name: self.environment.phase_name(),
             hurt: self.session.hurt_level(),
             crosshair: self.perspective != scene::Perspective::Front,
             message: &self.message,
+            craft: self.craft,
+            missing_pick: self.session.missing_pick(&self.world),
         };
         let interface = ui::draw(&state, graphics.config.width, graphics.config.height);
         let playing = self.screen == Screen::Playing;
@@ -114,6 +162,7 @@ impl App {
             Acquired::Validation => return,
         };
         let target = surface_frame.texture.create_view(&Default::default());
+        graphics.renderer.set_shadow_quality(self.settings.shadows);
         graphics.renderer.render(
             &target,
             &renderer::Frame {

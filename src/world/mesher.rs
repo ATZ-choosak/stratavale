@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::world::block::{Block, Fluid, MAT_LEAVES};
+use crate::world::block::{Block, Fluid, MAT_GLOW, MAT_LEAVES, MAT_PLAIN};
 use crate::world::chunk::{Chunk, HEIGHT, SIZE};
 
 #[repr(C)]
@@ -254,6 +254,31 @@ impl Volume {
     }
 }
 
+/// A thin stick with a glowing head, standing in the middle of its cell.
+fn torch(mesh: &mut MeshData, [x, y, z]: [i32; 3], sky: u8) {
+    let parts: [(f32, f32, f32, [u8; 3], u8); 2] =
+        [(0.0, 0.5, 0.07, [140, 100, 62], MAT_PLAIN), (0.5, 0.66, 0.09, [255, 198, 90], MAT_GLOW)];
+    for (bottom, top, half, rgb, material) in parts {
+        for (face_index, face) in FACES.iter().enumerate() {
+            let base = mesh.vertices.len() as u32;
+            for (cu, cv) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+                let corner: [f32; 3] =
+                    std::array::from_fn(|k| (face.origin[k] + face.u[k] * cu + face.v[k] * cv) as f32);
+                mesh.vertices.push(Vertex {
+                    position: [
+                        x as f32 + 0.5 + (corner[0] * 2.0 - 1.0) * half,
+                        y as f32 + bottom + corner[1] * (top - bottom),
+                        z as f32 + 0.5 + (corner[2] * 2.0 - 1.0) * half,
+                    ],
+                    color: [rgb[0], rgb[1], rgb[2], material],
+                    light: [3, sky, face_index as u8, 14],
+                });
+            }
+            mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+        }
+    }
+}
+
 /// Two crossed cards, each with a front and a back.
 fn plant(mesh: &mut MeshData, [x, y, z]: [i32; 3], block: Block, (sky, glow): (u8, u8)) {
     let (rgb, material) = block.appearance(0);
@@ -284,6 +309,10 @@ pub fn build(around: &Neighborhood, world_x: i32, world_z: i32) -> ChunkMesh {
             for x in 0..SIZE {
                 let block = volume.block(x, y, z);
                 if block == Block::Air {
+                    continue;
+                }
+                if block == Block::Torch {
+                    torch(&mut mesh.solid, [world_x + x, y, world_z + z], volume.light(x, y, z).0);
                     continue;
                 }
                 if block.is_plant() {

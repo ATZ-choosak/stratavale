@@ -15,9 +15,11 @@ use crate::world::mesher::{ChunkMesh, MeshData, Vertex};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-const SHADOW_SIZE: u32 = 2048;
+/// (map size, half width covered, filter taps, filter radius in texels) for
+/// each shadow quality; 0 is off and uses no map to speak of.
+const SHADOWS: [(u32, f32, u32, f32); 5] =
+    [(16, 72.0, 0, 0.0), (1024, 64.0, 8, 1.2), (2048, 72.0, 12, 1.8), (4096, 72.0, 20, 2.6), (4096, 48.0, 32, 3.2)];
 /// Half the width of the area around the viewer that has shadows.
-const SHADOW_REACH: f32 = 72.0;
 const HAND_FOV: f32 = 70.0;
 
 #[repr(C)]
@@ -34,8 +36,12 @@ struct Globals {
     zenith: [f32; 4],
     horizon: [f32; 4],
     fog: [f32; 4],
-    /// x = snow cover, y = wind strength.
+    /// x = snow cover, y = wind strength, z = shadow filter radius, w = taps.
     weather: [f32; 4],
+    /// xyz = held torch, w = on.
+    torch: [f32; 4],
+    /// x = moon phase 0..1.
+    moon: [f32; 4],
 }
 
 /// Everything about the viewer needed to draw one frame.
@@ -48,8 +54,15 @@ pub struct View {
     pub time: f32,
     pub radius: i32,
     pub fov: f32,
-    pub shadows: bool,
+    /// Shadow quality, 0 (off) to 4.
+    pub shadows: i32,
     pub clouds: bool,
+    /// Where a torch in the hand shines from.
+    pub torch: Option<Vec3>,
+    /// How much the sun shows on the lens, 0..1.
+    pub flare: f32,
+    /// Heat shimmer, 0..1.
+    pub heat: f32,
 }
 
 pub struct Frame<'a> {
@@ -112,6 +125,9 @@ pub struct Renderer {
     hand_globals: wgpu::Buffer,
     hand_group: wgpu::BindGroup,
     shadow_view: wgpu::TextureView,
+    shadow_layout: wgpu::BindGroupLayout,
+    compare_sampler: wgpu::Sampler,
+    shadow_quality: i32,
     shadow_group: wgpu::BindGroup,
     post_uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
@@ -151,12 +167,12 @@ fn view_projection(view: &View, aspect: f32) -> Mat4 {
 
 /// The sun's orthographic view of the area around the viewer. It moves in
 /// whole shadow texels so edges do not crawl while walking.
-fn light_view_projection(eye: Vec3, light: Vec3) -> Mat4 {
+fn light_view_projection(eye: Vec3, light: Vec3, size: u32, reach: f32) -> Mat4 {
     let look = glam::camera::rh::view::look_to_mat4(eye + light * 220.0, -light, Vec3::Z);
-    let r = SHADOW_REACH;
+    let r = reach;
     let ortho = glam::camera::rh::proj::directx::orthographic(-r, r, -r, r, 1.0, 440.0);
     let matrix = ortho * look;
-    let half = SHADOW_SIZE as f32 / 2.0;
+    let half = size as f32 / 2.0;
     let origin = matrix.project_point3(Vec3::ZERO) * half;
     let snap = (origin.round() - origin) / half;
     Mat4::from_translation(Vec3::new(snap.x, snap.y, 0.0)) * matrix
@@ -276,6 +292,21 @@ fn create_targets(
     Targets { scene, scene_view, scene_copy, depth, water_group, post_group }
 }
 
+/// The depth texture the sun draws into, and how shaders read it.
+fn shadow_target(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    size: u32,
+) -> (wgpu::TextureView, wgpu::BindGroup) {
+    use wgpu::TextureUsages as U;
+    let view = texture(device, size, size, DEPTH_FORMAT, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING)
+        .create_view(&Default::default());
+    let resources = [wgpu::BindingResource::TextureView(&view), wgpu::BindingResource::Sampler(sampler)];
+    let group = group(device, layout, &resources);
+    (view, group)
+}
+
 /// How one pipeline differs from the others.
 struct Recipe<'a> {
     vs: &'a str,
@@ -391,29 +422,17 @@ impl Renderer {
 
         let globals = uniform_buffer(size_of::<Globals>());
         let hand_globals = uniform_buffer(size_of::<Globals>());
-        let post_uniform = uniform_buffer(16);
+        let post_uniform = uniform_buffer(32);
         let globals_group = group(&device, &globals_layout, &[globals.as_entire_binding()]);
         let hand_group = group(&device, &globals_layout, &[hand_globals.as_entire_binding()]);
 
-        let shadow_view = texture(
-            &device,
-            SHADOW_SIZE,
-            SHADOW_SIZE,
-            DEPTH_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        )
-        .create_view(&Default::default());
         let compare_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             compare: Some(wgpu::CompareFunction::LessEqual),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let shadow_group = group(
-            &device,
-            &shadow_layout,
-            &[wgpu::BindingResource::TextureView(&shadow_view), wgpu::BindingResource::Sampler(&compare_sampler)],
-        );
+        let (shadow_view, shadow_group) = shadow_target(&device, &shadow_layout, &compare_sampler, SHADOWS[3].0);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -564,6 +583,9 @@ impl Renderer {
             hand_globals,
             hand_group,
             shadow_view,
+            shadow_layout,
+            compare_sampler,
+            shadow_quality: 3,
             shadow_group,
             post_uniform,
             sampler,
@@ -578,6 +600,16 @@ impl Renderer {
     pub fn resize(&mut self, width: u32, height: u32) {
         self.size = (width, height);
         self.targets = create_targets(&self.device, &self.layouts, &self.sampler, &self.post_uniform, width, height);
+    }
+
+    /// Resizes the shadow map when the setting changes.
+    pub fn set_shadow_quality(&mut self, quality: i32) {
+        if quality != self.shadow_quality {
+            self.shadow_quality = quality;
+            let size = SHADOWS[quality as usize].0;
+            (self.shadow_view, self.shadow_group) =
+                shadow_target(&self.device, &self.shadow_layout, &self.compare_sampler, size);
+        }
     }
 
     pub fn set_chunk(&mut self, pos: ChunkPos, mesh: &ChunkMesh) {
@@ -613,7 +645,8 @@ impl Renderer {
         let (view, sky) = (&frame.view, &frame.sky);
         let aspect = self.size.0 as f32 / self.size.1 as f32;
         let view_proj = view_projection(view, aspect);
-        let light_view_proj = light_view_projection(view.eye, sky.light_direction);
+        let (size, spread, taps, radius) = SHADOWS[view.shadows as usize];
+        let light_view_proj = light_view_projection(view.eye, sky.light_direction, size, spread);
         let reach = (view.radius * SIZE) as f32 * (1.0 - sky.thickness);
         let flag = |on: bool| on as u32 as f32;
         let vec = |v: Vec3, w: f32| v.extend(w).to_array();
@@ -623,20 +656,27 @@ impl Renderer {
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             light_view_proj: light_view_proj.to_cols_array_2d(),
             camera: vec(view.eye, view.time),
-            light_dir: vec(sky.light_direction, flag(view.shadows)),
+            light_dir: vec(sky.light_direction, flag(view.shadows > 0)),
             sun_dir: vec(sky.sun_direction, sky.daylight),
             light_color: vec(sky.light_color, sky.rain),
             ambient: vec(sky.ambient, flag(view.headlamp)),
             zenith: vec(sky.zenith, flag(view.underwater)),
             horizon: vec(sky.horizon, flag(view.clouds)),
             fog: [reach * 0.65, reach * 0.95, self.size.0 as f32, self.size.1 as f32],
-            weather: [sky.snow_cover, sky.wind, 0.0, 0.0],
+            weather: [sky.snow_cover, sky.wind, radius, taps as f32],
+            torch: view.torch.map_or([0.0; 4], |p| vec(p, 1.0)),
+            moon: [sky.moon_phase, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         // The hand lives in camera space, so it needs only the lens.
         globals.view_proj = projection(HAND_FOV, aspect, 10.0).to_cols_array_2d();
         self.queue.write_buffer(&self.hand_globals, 0, bytemuck::bytes_of(&globals));
-        let post = [view.time, flag(view.underwater), 0.0, 0.0];
+        // Where the sun falls on the screen, for the lens flare.
+        let sun = view_proj * sky.sun_direction.extend(0.0);
+        let ahead = sun.w > 0.0;
+        let at = if ahead { [sun.x / sun.w * 0.5 + 0.5, 0.5 - sun.y / sun.w * 0.5] } else { [0.0; 2] };
+        let flare = if ahead { view.flare } else { 0.0 };
+        let post = [view.time, flag(view.underwater), view.heat, 0.0, at[0], at[1], flare, aspect];
         self.queue.write_buffer(&self.post_uniform, 0, bytemuck::cast_slice(&post));
         (view_proj, light_view_proj)
     }
@@ -706,7 +746,7 @@ impl Renderer {
         let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
         let mut encoder = self.device.create_command_encoder(&Default::default());
 
-        if frame.view.shadows {
+        if frame.view.shadows > 0 {
             let mut pass = begin(&mut encoder, &[], Some(depth(&self.shadow_view, true)));
             pass.set_pipeline(&p.shadow);
             pass.set_bind_group(0, &self.globals_group, &[]);
@@ -791,8 +831,11 @@ mod tests {
             time: 0.0,
             radius: 8,
             fov: 75.0,
-            shadows: true,
+            shadows: 3,
             clouds: true,
+            torch: None,
+            flare: 0.0,
+            heat: 0.0,
         };
         let planes = frustum_planes(view_projection(&view, 16.0 / 9.0));
         let visible = |x: f32| box_visible(&planes, Vec3::new(x, 0.0, -8.0), Vec3::new(x + 16.0, 128.0, 8.0));
@@ -803,7 +846,7 @@ mod tests {
     #[test]
     fn the_shadow_map_covers_the_viewer() {
         let eye = Vec3::new(1234.5, 64.0, -987.25);
-        let matrix = light_view_projection(eye, Vec3::new(0.3, 0.9, 0.3).normalize());
+        let matrix = light_view_projection(eye, Vec3::new(0.3, 0.9, 0.3).normalize(), 2048, 72.0);
         let p = matrix.project_point3(eye);
         assert!(p.x.abs() < 0.01 && p.y.abs() < 0.01 && (0.0..1.0).contains(&p.z), "{p}");
     }

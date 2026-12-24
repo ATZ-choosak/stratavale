@@ -25,13 +25,16 @@ pub enum Sound {
     Cow,
     Bear,
     Fish,
+    Eat,
+    /// Something burning up in lava.
+    Fizz,
     /// Loops.
     Rain,
     Wind,
 }
 
 impl Sound {
-    pub const ALL: [Sound; 21] = [
+    pub const ALL: [Sound; 23] = [
         Sound::Stone,
         Sound::Dirt,
         Sound::Grass,
@@ -51,6 +54,8 @@ impl Sound {
         Sound::Cow,
         Sound::Bear,
         Sound::Fish,
+        Sound::Eat,
+        Sound::Fizz,
         Sound::Rain,
         Sound::Wind,
     ];
@@ -248,6 +253,8 @@ pub fn make(sound: Sound, rate: f32) -> Vec<f32> {
             level(s, 0.65)
         }
         Sound::Fish => level(drops(rate, 17, 5, 0.25), 0.3),
+        Sound::Eat => level(crunch(rate, 21, 5, 0.14, 300.0, 2400.0), 0.45),
+        Sound::Fizz => level(band(0.6, rate, 22, 1500.0, 8000.0, |t| hit(t, 0.005, 6.0)), 0.4),
         Sound::Rain => {
             let mut s = band(3.3, rate, 18, 500.0, 6000.0, |_| 1.0);
             mix(&mut s, &drops(rate, 19, 260, 3.3), 0.25, 0);

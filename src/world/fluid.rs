@@ -28,7 +28,7 @@ pub struct Fluids {
 }
 
 fn can_enter(block: Block, fluid: Fluid, level: u8) -> bool {
-    block == Block::Air || block.is_plant() || block.fluid().is_some_and(|(f, l)| f == fluid && l > level)
+    block == Block::Air || block.needs_support() || block.fluid().is_some_and(|(f, l)| f == fluid && l > level)
 }
 
 /// Records a change; if two cells want the same spot the stronger flow wins.

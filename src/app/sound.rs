@@ -1,7 +1,7 @@
 //! Turning what happens in the game into what is heard.
 
 use super::*;
-use crate::audio::{Ambience, Sound};
+use crate::audio::{Ambience, Mood, Sound};
 use crate::game::Cue;
 use crate::game::mobs::Kind;
 use crate::noise;
@@ -38,6 +38,8 @@ fn voice(cue: Cue) -> (Sound, f32, f32) {
         Cue::Pickup => (Sound::Pickup, 0.7, 1.0),
         Cue::Hurt => (Sound::Hurt, 0.8, 1.0),
         Cue::Hit => (Sound::Thump, 0.8, 1.0),
+        Cue::Eat => (Sound::Eat, 0.7, 1.0),
+        Cue::Burn => (Sound::Fizz, 0.8, 1.0),
         Cue::Call(Kind::Pig) => (Sound::Pig, 0.8, 1.0),
         Cue::Call(Kind::Cow) => (Sound::Cow, 0.8, 1.0),
         Cue::Call(Kind::Bear) => (Sound::Bear, 0.9, 1.0),
@@ -51,7 +53,7 @@ impl App {
     }
 
     /// Plays what happened this frame and keeps the background up to date.
-    pub(super) fn listen(&mut self) {
+    pub(super) fn listen(&mut self, dt: f32) {
         let player = &self.session.player;
         let (eye, look) = (player.eye(), player.look_direction());
         let right = look.cross(Vec3::Y).normalize_or_zero();
@@ -97,6 +99,19 @@ impl App {
         let playing = self.screen == Screen::Playing;
         let ambience = if playing { self.ambience() } else { Ambience::default() };
         self.audio.set(self.settings.volume as f32 / 10.0, ambience);
+        self.audio.music(self.mood(), self.settings.music as f32 / 10.0, dt);
+    }
+
+    fn mood(&self) -> Mood {
+        if self.current.is_none() {
+            return Mood::Menu;
+        }
+        match self.environment.phase_name() {
+            "Sunrise" | "Morning" => Mood::Morning,
+            "Noon" => Mood::Day,
+            "Evening" => Mood::Evening,
+            _ => Mood::Night,
+        }
     }
 
     fn ambience(&self) -> Ambience {

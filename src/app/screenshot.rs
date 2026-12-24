@@ -10,7 +10,7 @@ use glam::{IVec3, Vec3};
 use crate::app::cli::Options;
 use crate::game::mobs::{Kind, Mob};
 use crate::game::sky::{Environment, Weather};
-use crate::game::{Mode, Session};
+use crate::game::{Mode, Session, Stack};
 use crate::graphics::fx::Debris;
 use crate::graphics::renderer::{self, Renderer};
 use crate::graphics::scene;
@@ -116,7 +116,8 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let mut renderer = Renderer::new(device, queue, format, WIDTH, HEIGHT);
     let mut world = World::new(options.seed, options.distance);
-    let settings = Settings { distance: options.distance, ..Settings::default() };
+    let shadows = options.shadows.unwrap_or(Settings::default().shadows);
+    let settings = Settings { distance: options.distance, shadows, ..Settings::default() };
 
     let (x, y, z) = world.generator.find_spawn();
     let spawn = Vec3::new(x as f32 + 0.5, y as f32 + 1.0, z as f32 + 0.5);
@@ -142,7 +143,18 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
     }
     println!("loaded view distance {} in {:.2}s", world.radius, start.elapsed().as_secs_f32());
 
+    session.vitals.warmth = options.warmth;
+    if let Some(block) = options.hold {
+        session.inventory.slots[session.inventory.selected] = Some(Stack { block, count: 1 });
+        session.swing = 1.0;
+    }
+    if options.swim {
+        session.swim = 1.0;
+        session.swim_phase = 1.8;
+    }
     let mut environment = Environment::new(options.time, options.weather);
+    environment.day = options.day;
+    renderer.set_shadow_quality(settings.shadows);
     if options.weather == Weather::Storm {
         environment.strike(options.seed);
         // Just after the flash, so the dark storm sky shows behind the bolt.
@@ -157,6 +169,12 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
         debris: &Debris::default(),
         settings: &settings,
         time: 3.0,
+        flare: scene::sun_on_lens(
+            &world,
+            if options.demo { session.player.eye() } else { eye },
+            environment.sky().sun_direction,
+        ),
+        flurry: scene::snowy(&world, focus.x.floor() as i32, focus.z.floor() as i32) as u32 as f32,
         headlamp: options.lamp,
         camera: (!options.demo).then_some((eye, direction)),
         perspective: options.view,
@@ -171,6 +189,9 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
                 "worlds" => Screen::Worlds,
                 "create" => Screen::Create,
                 "settings" => Screen::Settings,
+                "controls" => Screen::Controls,
+                "crafting" => Screen::Crafting,
+                "achievements" => Screen::Achievements,
                 "pause" => Screen::Paused,
                 "creative" | "backpack" => Screen::Inventory,
                 "hud" => Screen::Playing,
@@ -194,7 +215,11 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
                 armed: None,
                 form: &CreateForm { name: "My island".into(), ..CreateForm::default() },
                 mouse: (-1.0, -1.0),
-                held_slot: None,
+                dragging: None,
+                craft: ui::CraftView { category: crate::game::craft::Category::Tools, selected: 6, ready_only: false },
+                missing_pick: None,
+                rebinding: None,
+                time: 3.0,
                 weather: options.weather,
                 time_name: environment.phase_name(),
                 hurt: if name == "hud" { 0.8 } else { 0.0 },

@@ -20,6 +20,10 @@ pub enum Cue {
     Pour,
     Pickup,
     Hurt,
+    /// A bite of food.
+    Eat,
+    /// Something fell into lava.
+    Burn,
     /// The player struck an animal.
     Hit,
     Call(Kind),

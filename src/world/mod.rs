@@ -57,6 +57,11 @@ pub struct World {
     max_in_flight: usize,
 }
 
+/// Whether `block` can stand on `below`.
+pub fn supported(block: Block, below: Block) -> bool {
+    if block.is_plant() { below.supports_plants() } else { below.is_solid() }
+}
+
 pub fn chunk_of(pos: Vec3) -> ChunkPos {
     ((pos.x.floor() as i32).div_euclid(SIZE), (pos.z.floor() as i32).div_euclid(SIZE))
 }
@@ -77,7 +82,11 @@ fn disc(radius: i32) -> Vec<ChunkPos> {
 
 impl World {
     pub fn new(seed: u64, radius: i32) -> Self {
-        let generator = Arc::new(WorldGen::new(seed));
+        Self::with_terrain(seed, radius, worldgen::TERRAIN)
+    }
+
+    pub fn with_terrain(seed: u64, radius: i32, terrain: u32) -> Self {
+        let generator = Arc::new(WorldGen::with_version(seed, terrain));
         let (job_tx, job_rx) = channel::<Job>();
         let (done_tx, done_rx) = channel::<Done>();
         let job_rx = Arc::new(Mutex::new(job_rx));
@@ -155,8 +164,8 @@ impl World {
                         }
                         for &(x, y, z) in self.edits.get(&pos).into_iter().flat_map(|e| e.keys()) {
                             if y + 1 < HEIGHT
-                                && chunk.get(x, y + 1, z).is_plant()
-                                && !chunk.get(x, y, z).supports_plants()
+                                && chunk.get(x, y + 1, z).needs_support()
+                                && !supported(chunk.get(x, y + 1, z), chunk.get(x, y, z))
                             {
                                 chunk.set(x, y + 1, z, Block::Air);
                             }

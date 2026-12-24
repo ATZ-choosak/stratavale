@@ -1,7 +1,9 @@
 //! The block textures, computed on the CPU for icons and held items. The
 //! rules match the ones in `shader.wgsl`, so an icon looks like its block.
 
-use crate::world::block::{Block, GRASS_TOP, MAT_GLOW, MAT_GRASS_SIDE, MAT_LAVA, MAT_LEAVES, MAT_ORE};
+use crate::world::block::{
+    Block, GRASS_TOP, MAT_BENCH, MAT_FURNACE, MAT_GLOW, MAT_GRASS_SIDE, MAT_LAVA, MAT_LEAVES, MAT_ORE, MAT_PLANKS, Tool,
+};
 
 /// Cells along one edge of a cube face in an icon.
 pub const FACE_CELLS: usize = 8;
@@ -43,6 +45,15 @@ pub fn cube(block: Block, face_y: i32, u: usize, v: usize) -> [u8; 3] {
             };
         }
         MAT_GLOW => return scale(color, 0.95 + 0.2 * grain),
+        MAT_PLANKS if v % 3 == 2 || (u + v / 3 * 5).is_multiple_of(8) => color = scale(color, 0.68),
+        MAT_BENCH if face_y == 1 && (u == 0 || u == 7 || v == 0 || v == 7 || u == 4 || v == 4) => {
+            color = scale(color, 0.62)
+        }
+        MAT_BENCH if face_y == 0 && (u == 0 || u == 7 || v < 2) => color = scale(color, 1.2),
+        MAT_BENCH if face_y == 0 && v > 3 => color = scale(color, 0.6),
+        MAT_FURNACE if face_y == 0 && (2..=5).contains(&u) && (4..=6).contains(&v) => {
+            color = if v == 6 { [250, 132, 30] } else { [24, 18, 18] };
+        }
         _ => {}
     }
     scale(color, 0.86 + 0.26 * grain)
@@ -80,8 +91,108 @@ fn bucket(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
     (above > 0.0 && (4.8..=6.2).contains(&reach)).then_some([120, 126, 138])
 }
 
+/// A stick with a flame on top.
+fn torch(px: usize, py: usize) -> Option<[u8; 3]> {
+    let dx = px as f32 - 7.5;
+    if py < 9 {
+        return (dx.abs() < 1.0).then_some(if dx < 0.0 { [164, 120, 76] } else { [126, 90, 56] });
+    }
+    let (half, color) = match py {
+        9 => (1.5, [226, 96, 30]),
+        10 | 11 => (2.5, [250, 150, 40]),
+        12 => (1.5, [255, 200, 70]),
+        13 => (1.0, [255, 236, 150]),
+        _ => return None,
+    };
+    let core = dx.abs() < 1.0 && (10..=11).contains(&py);
+    (dx.abs() <= half).then_some(if core { [255, 236, 150] } else { color })
+}
+
+/// Cuts of meat: a lump with fat round the edge and a bone, or a fish fillet.
+fn meat(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
+    let (color, _) = block.appearance(0);
+    let (dx, dy) = (px as f32 - 7.5, py as f32 - 7.0);
+    // Turned a little, so it does not look like a ball.
+    let (x, y) = (dx * 0.87 + dy * 0.5, dy * 0.87 - dx * 0.5);
+    let fish = block == Block::RawFish;
+    let (wide, high) = if fish { (7.2, 3.6) } else { (6.4, 4.8) };
+    let d = (x / wide).powi(2) + (y / high).powi(2);
+    if d > 1.0 {
+        return None;
+    }
+    if d > 0.68 {
+        return Some(if fish { [150, 110, 110] } else { [244, 222, 200] });
+    }
+    if !fish && (x + 2.5).hypot(y) < 1.6 {
+        return Some([252, 244, 228]);
+    }
+    if fish && ((x * 0.8 + y).rem_euclid(3.0)) < 0.7 {
+        return Some([246, 206, 186]);
+    }
+    Some(scale(color, 0.85 + 0.3 * hash3(px as i32, py as i32, block as i32)))
+}
+
+/// Sticks, bars of metal, picks and axes. Handles stand upright in the middle
+/// so they can be gripped.
+fn gear(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
+    const HANDLE: [u8; 3] = [146, 104, 64];
+    const DARK: [u8; 3] = [108, 76, 48];
+    let (head, _) = block.appearance(0);
+    let handle = (px == 7 || px == 8).then_some(if px == 7 { HANDLE } else { DARK });
+    if block == Block::Stick {
+        return handle.filter(|_| (1..=13).contains(&py));
+    }
+    if matches!(block, Block::CopperIngot | Block::IronIngot) {
+        // A bar, narrower on top.
+        let inset = py.saturating_sub(5);
+        let inside = (5..=9).contains(&py) && (2 + inset..=13 - inset).contains(&px);
+        return inside.then(|| {
+            scale(
+                head,
+                if py == 9 {
+                    1.18
+                } else if py == 5 {
+                    0.7
+                } else {
+                    1.0
+                },
+            )
+        });
+    }
+    let shaded = |light: bool| Some(scale(head, if light { 1.12 } else { 0.82 }));
+    match block.tool()?.0 {
+        Tool::Pick => {
+            // A curved head across the top of the handle.
+            let dx = (px as f32 - 7.5).abs();
+            let top = 14.0 - dx * dx / 11.0;
+            if dx < 7.0 && (py as f32) <= top && (py as f32) > top - 2.6 {
+                return shaded((py as f32) > top - 1.3);
+            }
+        }
+        Tool::Axe => {
+            // A blade on one side, widening outward.
+            if (8..=13).contains(&px) && py.abs_diff(11) <= 1 + (px - 8) / 2 {
+                return shaded(px >= 12);
+            }
+            if (5..=6).contains(&px) && (10..=12).contains(&py) {
+                return shaded(false);
+            }
+        }
+    }
+    handle.filter(|_| py <= 13)
+}
+
 /// One pixel of a flat picture (a plant or an item), `py` counted from the ground; None is empty.
 pub fn flat(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
+    if block == Block::Torch {
+        return torch(px, py);
+    }
+    if block.tool().is_some() || block.is_material() {
+        return gear(block, px, py);
+    }
+    if block.food().is_some() {
+        return meat(block, px, py);
+    }
     if block.is_bucket() {
         return bucket(block, px, py);
     }

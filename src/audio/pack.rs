@@ -46,11 +46,21 @@ impl Pack {
     /// The files listed for `key`, decoded to mono at `rate`. Files that are
     /// missing or unreadable are skipped with a note.
     pub fn clips(&self, key: &str, rate: f32) -> Vec<Vec<f32>> {
+        let mono = |frames: Vec<[f32; 2]>| frames.into_iter().map(|[l, r]| (l + r) * 0.5).collect();
+        self.files(key)
+            .into_iter()
+            .filter_map(|path| {
+                decode(&path, rate).map(mono).map_err(|e| eprintln!("sound pack: {}: {e}", path.display())).ok()
+            })
+            .collect()
+    }
+
+    /// The files listed for `key`.
+    pub fn files(&self, key: &str) -> Vec<PathBuf> {
         let listed = self.entries.iter().filter(|(k, _)| k == key);
         listed
             .flat_map(|(_, value)| value.split(',').map(str::trim).filter(|v| !v.is_empty()))
             .flat_map(|pattern| self.matching(pattern))
-            .filter_map(|path| decode(&path, rate).map_err(|e| eprintln!("sound pack: {}: {e}", path.display())).ok())
             .collect()
     }
 
@@ -75,18 +85,21 @@ impl Pack {
     }
 }
 
-fn decode(path: &Path, rate: f32) -> Result<Vec<f32>, String> {
+/// A whole file as left and right frames at `rate`.
+pub fn decode(path: &Path, rate: f32) -> Result<Vec<[f32; 2]>, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let mut reader = OggStreamReader::new(BufReader::new(file)).map_err(|e| e.to_string())?;
     let channels = reader.ident_hdr.audio_channels.max(1) as usize;
     let from = reader.ident_hdr.audio_sample_rate as f32;
-    let mut mono = Vec::new();
+    let (mut left, mut right) = (Vec::new(), Vec::new());
     while let Some(packet) = reader.read_dec_packet_itl().map_err(|e| e.to_string())? {
-        mono.extend(
-            packet.chunks(channels).map(|c| c.iter().map(|&s| s as f32 / 32768.0).sum::<f32>() / channels as f32),
-        );
+        for frame in packet.chunks(channels) {
+            left.push(frame[0] as f32 / 32768.0);
+            right.push(frame[frame.len().min(2) - 1] as f32 / 32768.0);
+        }
     }
-    Ok(resample(&mono, from, rate))
+    let (left, right) = (resample(&left, from, rate), resample(&right, from, rate));
+    Ok(left.into_iter().zip(right).map(|(l, r)| [l, r]).collect())
 }
 
 fn resample(samples: &[f32], from: f32, to: f32) -> Vec<f32> {

@@ -38,8 +38,14 @@ pub struct Column {
     pub height: i32,
     pub biome: Biome,
     pub cold: bool,
+    /// Height from which the mountains here are under snow.
+    pub snow_line: i32,
 }
 
+/// The terrain rules of new worlds. Saved worlds keep the ones they began with.
+pub const TERRAIN: u32 = 2;
+/// Cold ground at least this high is a snowfield.
+const SNOWFIELD_HEIGHT: i32 = 66;
 /// Lava fills caves below this height.
 const LAVA_LEVEL: i32 = 9;
 /// Trees are placed at most once per cell of this many blocks.
@@ -48,6 +54,7 @@ const TREE_CELL: i32 = 5;
 const TREE_REACH: i32 = 2;
 
 pub struct WorldGen {
+    version: u32,
     seed: u64,
     continent: Perlin,
     hills: Perlin,
@@ -66,9 +73,15 @@ fn smoothstep(lo: f64, hi: f64, x: f64) -> f64 {
 }
 
 impl WorldGen {
+    #[cfg(test)]
     pub fn new(seed: u64) -> Self {
+        Self::with_version(seed, TERRAIN)
+    }
+
+    pub fn with_version(seed: u64, version: u32) -> Self {
         let p = |i: u64| Perlin::new(hash(seed, i as i32, 7, 13));
         Self {
+            version,
             seed,
             continent: p(1),
             hills: p(2),
@@ -103,12 +116,27 @@ impl WorldGen {
             sea + 3.0 + continent.min(1.0) * 9.0
         };
         let inland = smoothstep(-0.1, 0.2, continent);
-        let height = base + hills * (4.0 + 10.0 * inland) + range * inland * (10.0 + 52.0 * ridge * ridge);
+        // Newer worlds change climate more gently, leaving a wide temperate belt.
+        let scale = if self.version >= 2 { 1100.0 } else { 620.0 };
+        let temperature = self.temperature.fbm2(fx / scale, fz / scale, 3) * 2.0;
+        let humidity = self.humidity.fbm2(fx / 470.0, fz / 470.0, 3) * 2.0;
+        // Cold country rises into highlands, which is where its snow lies.
+        let highland = if self.version >= 2 { smoothstep(0.08, 0.4, -temperature) * inland * 24.0 } else { 0.0 };
+        let height = base + hills * (4.0 + 10.0 * inland) + range * inland * (10.0 + 52.0 * ridge * ridge) + highland;
         let height = (height.round() as i32).clamp(6, HEIGHT - 14);
 
-        let temperature = self.temperature.fbm2(fx / 620.0, fz / 620.0, 3) * 2.0;
-        let humidity = self.humidity.fbm2(fx / 470.0, fz / 470.0, 3) * 2.0;
-        let cold = temperature < -0.28;
+        let cold = temperature < if self.version >= 2 { -0.12 } else { -0.28 };
+        // Snow needs height as well as cold, so a band of green country
+        // always lies between it and any desert.
+        let snowy = cold && (self.version < 2 || height >= SNOWFIELD_HEIGHT);
+        let snow_line = match self.version {
+            1 if cold => 66,
+            1 => 88,
+            _ if cold => 68,
+            // No snow caps over hot country.
+            _ if temperature > 0.2 => HEIGHT,
+            _ => 92,
+        };
 
         let biome = if height < SEA_LEVEL {
             Biome::Ocean
@@ -116,7 +144,7 @@ impl WorldGen {
             Biome::Beach
         } else if range * inland > 0.35 && height > SEA_LEVEL + 20 {
             Biome::Mountains
-        } else if cold {
+        } else if snowy {
             Biome::Snowfield
         } else if temperature > 0.22 && humidity < 0.05 {
             Biome::Desert
@@ -126,7 +154,7 @@ impl WorldGen {
             Biome::Plains
         };
 
-        Column { height, biome, cold }
+        Column { height, biome, cold, snow_line }
     }
 
     /// Whether the cave system removes the rock at this position.
@@ -183,7 +211,12 @@ impl WorldGen {
                 Biome::Desert => Block::Sand,
                 Biome::Mountains => {
                     let jitter = (self.detail.noise2(x as f64 / 9.0, z as f64 / 9.0) * 5.0) as i32;
-                    if y > 88 + jitter || (col.cold && y > 66) {
+                    let capped = if self.version < 2 {
+                        y > 88 + jitter || col.cold && y > 66
+                    } else {
+                        y > col.snow_line + jitter
+                    };
+                    if capped {
                         Block::Snow
                     } else if y > 76 + jitter {
                         Block::Stone
@@ -225,6 +258,7 @@ impl WorldGen {
             0..12 if y < 96 => Block::CoalOre,
             12..19 if y < 52 => Block::IronOre,
             19..22 if y < 26 => Block::Lumen,
+            22..34 if y < 80 => Block::CopperOre,
             _ => return None,
         };
         (!hash(self.seed ^ 0xF00D, x, y, z).is_multiple_of(3)).then_some(ore)
@@ -320,7 +354,8 @@ impl WorldGen {
                     put(x, ground + dy, z, Block::Cactus);
                 }
             }
-            Biome::Snowfield | Biome::Mountains => {
+            // Cold lowland keeps its pines.
+            _ if col.cold || matches!(col.biome, Biome::Snowfield | Biome::Mountains) => {
                 let trunk = 6 + (variant % 3) as i32;
                 for dy in 2..=trunk + 1 {
                     let from_top = trunk + 1 - dy;
@@ -466,7 +501,7 @@ mod tests {
         let ratio = carved as f64 / underground as f64;
         println!("cave ratio {ratio:.3}");
         assert!((0.02..0.3).contains(&ratio), "cave ratio {ratio}");
-        for b in [Block::Stone, Block::Slate, Block::CoalOre, Block::IronOre, Block::Lumen] {
+        for b in [Block::Stone, Block::Slate, Block::CoalOre, Block::CopperOre, Block::IronOre, Block::Lumen] {
             assert!(seen.contains(&(b as u8)), "missing {b:?}");
         }
     }
@@ -514,6 +549,27 @@ mod tests {
             let world = WorldGen::new(seed);
             let (x, y, z) = world.find_spawn();
             assert!(y > SEA_LEVEL, "seed {seed}: {x} {y} {z}");
+        }
+    }
+
+    #[test]
+    fn snow_never_lies_beside_desert() {
+        for seed in [1, 1337, 99999] {
+            let world = WorldGen::new(seed);
+            let at = |x: i32, z: i32| world.column(x * 16, z * 16).biome;
+            let mut snow = 0;
+            for z in -200..200 {
+                for x in -200..200 {
+                    if at(x, z) != Biome::Snowfield {
+                        continue;
+                    }
+                    snow += 1;
+                    for (dx, dz) in (-3..=3).flat_map(|dz| (-3..=3).map(move |dx| (dx, dz))) {
+                        assert_ne!(at(x + dx, z + dz), Biome::Desert, "seed {seed} at {x} {z}");
+                    }
+                }
+            }
+            assert!(snow > 500, "seed {seed}: only {snow} snowy samples");
         }
     }
 }

@@ -61,15 +61,34 @@ impl Canvas {
 
     pub(super) fn settings_screen(&mut self, state: &UiState) {
         self.heading("Settings");
-        for (row, setting) in Setting::ALL.into_iter().enumerate() {
+        for (i, setting) in Setting::ALL.into_iter().enumerate() {
             let label = state.settings.label(setting);
+            let r = self.cell(i);
             if setting.is_switch() {
-                self.menu_button(row, &label, Action::Adjust(setting, 1));
+                self.button(r, &label, Action::Adjust(setting, 1));
             } else {
-                self.stepper(row, &label, setting);
+                self.stepper(r, &label, setting);
             }
         }
-        self.menu_button(Setting::ALL.len(), "Back", Action::Back);
+        let count = Setting::ALL.len();
+        self.button(self.cell(count), "Controls...", Action::Controls);
+        self.menu_button(count / 2 + 2, "Back", Action::Back);
+    }
+
+    pub(super) fn controls_screen(&mut self, state: &UiState) {
+        self.heading("Controls");
+        for (i, bind) in Bind::ALL.into_iter().enumerate() {
+            let waiting = state.rebinding == Some(bind);
+            let key = if waiting { "press a key" } else { state.settings.keys.label(bind) };
+            let r = self.cell(i);
+            self.button(r, &format!("{}: {key}", bind.name()), Action::Rebind(bind));
+            if waiting {
+                self.rect(Rect { h: 2.0 * self.unit, ..r }, ACCENT);
+            }
+        }
+        let rows = Bind::ALL.len().div_ceil(2);
+        self.menu_button(rows, "Reset to defaults", Action::ResetKeys);
+        self.menu_button(rows + 1, "Back", Action::Back);
     }
 
     pub(super) fn pause_screen(&mut self, state: &UiState) {
@@ -86,28 +105,40 @@ impl Canvas {
             self.menu_button(row + 1, &format!("Time: {}", state.time_name), Action::SkipTime);
             row += 2;
         }
-        self.menu_button(row, "Save and quit to title", Action::SaveAndQuit);
+        self.menu_button(row, "Achievements", Action::Achievements);
+        self.menu_button(row + 1, "Save and quit to title", Action::SaveAndQuit);
+        let keys = &state.settings.keys;
+        let (bag, drop) = (keys.label(Bind::Inventory), keys.label(Bind::Drop));
         let help = if mode == Mode::Creative {
-            "Fly: F or Space twice.  Inventory: I"
+            format!("Fly: {} or Space twice.  Inventory: {bag}.  Drop: {drop}", keys.label(Bind::Fly))
         } else {
-            "Hold left mouse to mine.  Backpack: I"
+            format!("Backpack: {bag}.  Drop: {drop}.  Hold right mouse to eat")
         };
-        self.centered(self.height - 14.0 * u, u, help, DIM);
+        self.centered(self.height - 14.0 * u, u, &help, DIM);
     }
 
     pub(super) fn inventory_screen(&mut self, state: &UiState) {
         let u = self.unit;
         let inventory = &state.session.inventory;
         let creative = state.session.mode == Mode::Creative;
-        let top = (self.height * 0.5 - 90.0 * u).round();
-        let panel = Rect { x: (self.width / 2.0 - 132.0 * u).round(), y: top, w: 264.0 * u, h: 180.0 * u };
+        // The catalogue of creative is taller than the backpack.
+        let tall = if creative { 236.0 } else { 200.0 };
+        let top = (self.height * 0.5 - tall / 2.0 * u).round();
+        let panel = Rect { x: (self.width / 2.0 - 132.0 * u).round(), y: top, w: 264.0 * u, h: tall * u };
         self.rect(panel, PANEL);
+        self.frame.panel = Some(panel);
         let title = if creative { "All blocks" } else { "Backpack" };
         self.centered(top + 8.0 * u, u, title, WHITE);
+        let craft = Rect { x: panel.x + panel.w - 52.0 * u, y: top + 5.0 * u, w: 46.0 * u, h: 14.0 * u };
+        self.button(craft, "Craft", Action::OpenCrafting);
 
-        let row_y = |row: usize| top + (24.0 + row as f32 * 27.0) * u;
+        let row_y = |row: usize| top + (22.0 + row as f32 * 27.0) * u;
+        let lifted = match state.dragging {
+            Some(Drag::Slot(i)) => Some(i),
+            _ => None,
+        };
         let mut hovered = None;
-        if creative {
+        let hotbar_y = if creative {
             let (side, gap) = (24.0 * u, 3.0 * u);
             let left = ((self.width - 9.0 * side - 8.0 * gap) / 2.0).round();
             for (i, &block) in Block::ITEMS.iter().enumerate() {
@@ -118,23 +149,34 @@ impl Canvas {
                     hovered = Some(block);
                 }
             }
-            self.slot_row(row_y(3) + 8.0 * u, 0, inventory, false, Some(inventory.selected));
+            row_y(Block::ITEMS.len().div_ceil(9)) + 6.0 * u
         } else {
             for row in 0..3 {
-                self.slot_row(row_y(row), HOTBAR * (row + 1), inventory, true, state.held_slot);
+                self.slot_row(row_y(row), HOTBAR * (row + 1), inventory, true, lifted);
             }
-            let marked = state.held_slot.or(Some(inventory.selected));
-            self.slot_row(row_y(3) + 8.0 * u, 0, inventory, true, marked);
-        }
+            row_y(3) + 8.0 * u
+        };
+        self.slot_row(hotbar_y, 0, inventory, !creative, lifted.or(Some(inventory.selected)));
 
         if let Some(Action::Slot(i)) = self.frame.action_at(self.mouse) {
             hovered = inventory.slots.get(i).copied().flatten().map(|s| s.block);
         }
         let hint = match hovered {
             Some(block) => block.name(),
-            None if creative => "Click a block to put it in your hotbar",
-            None => "Click two slots to swap them",
+            None if creative => "Drag a block to your hotbar",
+            None => "Drag items to move them, or out to drop",
         };
-        self.centered(top + 166.0 * u, u, hint, DIM);
+        self.centered(top + (tall - 12.0) * u, u, hint, DIM);
+
+        // What is being dragged follows the pointer.
+        let carried = match state.dragging {
+            Some(Drag::Slot(i)) => inventory.slots[i].map(|s| s.block),
+            Some(Drag::New(block)) => Some(block),
+            None => None,
+        };
+        if let Some(block) = carried {
+            let side = 20.0 * u;
+            self.block_icon(self.mouse.0 - side / 2.0, self.mouse.1 - side / 2.0, side, block);
+        }
     }
 }

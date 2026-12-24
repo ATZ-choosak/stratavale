@@ -4,6 +4,7 @@
 use glam::{IVec3, Vec3};
 
 use crate::game::Terrain;
+use crate::game::climate::pricked;
 use crate::noise;
 use crate::world::block::Block;
 use crate::world::chunk::{HEIGHT, SEA_LEVEL};
@@ -77,6 +78,16 @@ impl Kind {
         }
     }
 
+    /// The meat one leaves, and how many pieces at most.
+    pub fn meat(self) -> (Block, u32) {
+        match self {
+            Kind::Pig => (Block::Porkchop, 3),
+            Kind::Cow => (Block::Beef, 3),
+            Kind::Fish => (Block::RawFish, 1),
+            Kind::Bear => (Block::BearMeat, 3),
+        }
+    }
+
     /// Colour of the bits that fly off when one dies.
     pub fn color(self) -> [u8; 3] {
         match self {
@@ -116,6 +127,9 @@ pub struct Mob {
     angry: f32,
     bite_wait: f32,
     on_ground: bool,
+    harm_wait: f32,
+    /// Highest point since last standing, for fall damage.
+    fall_peak: f32,
 }
 
 impl Mob {
@@ -141,6 +155,8 @@ impl Mob {
             angry: 0.0,
             bite_wait: 0.0,
             on_ground: false,
+            harm_wait: 0.0,
+            fall_peak: position.y,
         }
     }
 
@@ -185,7 +201,7 @@ fn spot(kind: Kind, x: i32, z: i32, terrain: &impl Terrain) -> Option<Vec3> {
     }
     let ground = (1..HEIGHT - 3).rev().find(|&y| {
         let b = block(y);
-        b != Block::Air && !b.is_plant()
+        b != Block::Air && !b.needs_support()
     })?;
     let fits = match kind {
         Kind::Pig | Kind::Cow => block(ground) == Block::Grass && matches!(biome, Biome::Plains | Biome::Forest),
@@ -200,6 +216,8 @@ pub struct Mobs {
     pub list: Vec<Mob>,
     /// Kind and position of animals killed since last drained, for effects.
     pub died: Vec<(Kind, Vec3)>,
+    /// The same deaths, for the meat they leave.
+    pub loot: Vec<(Kind, Vec3)>,
     /// Animals that made a noise since last drained.
     pub calls: Vec<(Kind, Vec3)>,
     spawn_wait: f32,
@@ -256,12 +274,23 @@ impl Mobs {
             mob.angry = (mob.angry - dt).max(0.0);
             mob.bite_wait = (mob.bite_wait - dt).max(0.0);
             mob.avoid_wait = (mob.avoid_wait - dt).max(0.0);
+            mob.harm_wait = (mob.harm_wait - dt).max(0.0);
             if let Some(age) = &mut mob.dying {
                 *age += dt;
                 if mob.kind != Kind::Fish {
                     walk(mob, 0.0, dt, terrain);
                 }
                 continue;
+            }
+
+            let harm = suffer(mob, terrain);
+            if harm > 0.0 {
+                self.calls.push((mob.kind, mob.position));
+                wound(mob, harm);
+                if mob.dying.is_some() {
+                    continue;
+                }
+                mob.scared = mob.scared.max(2.0);
             }
 
             // About one call every quarter of a minute from each animal.
@@ -310,11 +339,12 @@ impl Mobs {
             }
         }
 
-        let died = &mut self.died;
+        let (died, loot) = (&mut self.died, &mut self.loot);
         self.list.retain(|m| {
             let gone = m.dying.is_some_and(|age| age >= DEATH_SECONDS);
             if gone {
                 died.push((m.kind, m.position));
+                loot.push((m.kind, m.position));
             }
             !gone
         });
@@ -341,8 +371,6 @@ impl Mobs {
         if mob.dying.is_some() {
             return;
         }
-        mob.health -= BLOW;
-        mob.hurt = 0.35;
         self.calls.push((mob.kind, mob.position));
         if mob.kind == Kind::Bear {
             mob.angry = 10.0;
@@ -352,11 +380,49 @@ impl Mobs {
         let push = (mob.position - from).with_y(0.0).normalize_or_zero();
         mob.velocity = push * 5.0 + Vec3::Y * 4.0;
         mob.on_ground = false;
-        if mob.health <= 0.0 {
-            mob.dying = Some(0.0);
-            mob.scared = 0.0;
-            mob.angry = 0.0;
+        wound(mob, BLOW);
+    }
+}
+
+/// What the surroundings are doing to an animal right now.
+fn suffer(mob: &mut Mob, terrain: &impl Terrain) -> f32 {
+    let (half, height) = mob.kind.size();
+    let cell = |up: f32| terrain.block((mob.position + Vec3::Y * up).floor().as_ivec3());
+    let soft = cell(0.1).is_liquid() || mob.kind == Kind::Fish;
+    let mut fallen = 0.0;
+    if soft || mob.on_ground {
+        fallen = if soft { 0.0 } else { mob.fall_peak - mob.position.y };
+        mob.fall_peak = mob.position.y;
+    } else {
+        mob.fall_peak = mob.fall_peak.max(mob.position.y);
+    }
+    let mut harm = (fallen - 3.0).floor().max(0.0);
+
+    if mob.harm_wait == 0.0 {
+        let steady = if cell(0.1).is_lava() || cell(height * 0.5).is_lava() {
+            4.0
+        } else if cell(height * 0.8).is_opaque() {
+            2.0
+        } else if (mob.kind == Kind::Fish && !cell(0.15).is_water()) || pricked(terrain, mob.position, half, height) {
+            1.0
+        } else {
+            0.0
+        };
+        if steady > 0.0 {
+            mob.harm_wait = 0.6;
+            harm += steady;
         }
+    }
+    harm
+}
+
+fn wound(mob: &mut Mob, amount: f32) {
+    mob.health -= amount;
+    mob.hurt = 0.35;
+    if mob.health <= 0.0 {
+        mob.dying = Some(0.0);
+        mob.scared = 0.0;
+        mob.angry = 0.0;
     }
 }
 
@@ -380,7 +446,9 @@ fn walk(mob: &mut Mob, speed: f32, dt: f32, terrain: &impl Terrain) {
 
     // Do not stroll into water.
     let ahead = mob.position + mob.forward() * (mob.kind.size().0 + 0.6);
-    if !wet && speed > 0.0 && mob.scared == 0.0 && water_at(ahead - Vec3::Y * 0.5, terrain) {
+    let below = terrain.block((ahead - Vec3::Y * 0.5).floor().as_ivec3());
+    let burning = terrain.block(mob.position.floor().as_ivec3()).is_lava();
+    if !wet && speed > 0.0 && mob.scared == 0.0 && (below.is_water() || below.is_lava()) {
         speed = 0.0;
         if mob.avoid_wait == 0.0 {
             mob.avoid_wait = 2.5;
@@ -402,7 +470,7 @@ fn walk(mob: &mut Mob, speed: f32, dt: f32, terrain: &impl Terrain) {
         let target = if sunk { 0.9 } else { -0.25 };
         mob.velocity.y += (target - mob.velocity.y) * (dt * 5.0).min(1.0);
     } else {
-        mob.velocity.y = (mob.velocity.y - GRAVITY * dt).max(-30.0);
+        mob.velocity.y = (mob.velocity.y - GRAVITY * dt).max(if burning { -1.0 } else { -30.0 });
     }
 
     let before = mob.position;
@@ -579,5 +647,23 @@ mod tests {
         }
         assert!(mobs.list.is_empty());
         assert_eq!(mobs.died[0].0, Kind::Bear);
+    }
+
+    #[test]
+    fn lava_and_cactus_kill_animals() {
+        for hazard in [Block::Lava, Block::Cactus] {
+            let mut terrain = Land(Biome::Plains, HashMap::new());
+            let at = IVec3::new(10, 60, 0);
+            terrain.set_blocks(&[(at, hazard)]);
+            let mut mobs = Mobs { spawn_wait: 1e9, ..Default::default() };
+            // In the lava, or pressed against the cactus.
+            let x = if hazard == Block::Lava { 10.5 } else { 9.6 };
+            mobs.list.push(Mob::new(Kind::Pig, Vec3::new(x, 60.0, 0.5)));
+            mobs.list[0].think = 1e9;
+            for _ in 0..30 {
+                mobs.update(1.0 / 30.0, &terrain, Vec3::new(20.0, 60.0, 0.0), true);
+            }
+            assert!(mobs.list.is_empty() || mobs.list[0].health < 10.0, "{hazard:?}");
+        }
     }
 }

@@ -19,6 +19,16 @@ impl Canvas {
         self.frame.vertices.extend([v[0], v[1], v[2], v[0], v[2], v[3]]);
     }
 
+    /// Like `quad`, with a colour for each corner.
+    pub(super) fn shaded(&mut self, corners: [(f32, f32); 4], colors: [Color; 4]) {
+        let v: [UiVertex; 4] = std::array::from_fn(|i| {
+            let (x, y) = corners[i];
+            let position = [x / self.width * 2.0 - 1.0, 1.0 - y / self.height * 2.0];
+            UiVertex { position, color: colors[i] }
+        });
+        self.frame.vertices.extend([v[0], v[1], v[2], v[0], v[2], v[3]]);
+    }
+
     pub(super) fn rect(&mut self, r: Rect, color: Color) {
         self.quad([(r.x, r.y), (r.x + r.w, r.y), (r.x + r.w, r.y + r.h), (r.x, r.y + r.h)], color);
     }
@@ -79,13 +89,21 @@ impl Canvas {
         self.centered(self.height * 0.1, self.unit * 3.0, text, WHITE);
     }
 
-    /// A number with - and + buttons on one menu row.
-    pub(super) fn stepper(&mut self, row: usize, label: &str, setting: Setting) {
+    /// The place of entry `i` in a menu of two columns.
+    pub(super) fn cell(&self, i: usize) -> Rect {
         let u = self.unit;
-        let (x, y) = self.row(row);
-        self.button(Rect { x, y, w: 22.0 * u, h: 20.0 * u }, "-", Action::Adjust(setting, -1));
-        self.button(Rect { x: x + 158.0 * u, y, w: 22.0 * u, h: 20.0 * u }, "+", Action::Adjust(setting, 1));
-        self.centered(y + 6.5 * u, u, label, WHITE);
+        let (_, y) = self.row(i / 2);
+        let x = self.width / 2.0 + if i.is_multiple_of(2) { -190.0 * u } else { 10.0 * u };
+        Rect { x: x.round(), y, w: 180.0 * u, h: 20.0 * u }
+    }
+
+    /// A number with - and + buttons.
+    pub(super) fn stepper(&mut self, r: Rect, label: &str, setting: Setting) {
+        let u = self.unit;
+        self.button(Rect { w: 22.0 * u, ..r }, "-", Action::Adjust(setting, -1));
+        self.button(Rect { x: r.x + r.w - 22.0 * u, w: 22.0 * u, ..r }, "+", Action::Adjust(setting, 1));
+        let x = r.x + ((r.w - Self::text_width(label, u)) / 2.0).round();
+        self.text(x, r.y + 6.5 * u, u, label, WHITE);
     }
 
     pub(super) fn text_box(&mut self, row: usize, label: &str, value: &str, hint: &str, field: Field, focus: Field) {

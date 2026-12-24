@@ -54,6 +54,8 @@ pub struct Player {
     pub pitch: f32,
     pub on_ground: bool,
     pub flying: bool,
+    /// Slows walking when below 1.
+    pub pace: f32,
     /// Highest point since last standing, for fall damage.
     fall_peak: f32,
 }
@@ -67,6 +69,7 @@ impl Player {
             pitch: 0.0,
             on_ground: false,
             flying: false,
+            pace: 1.0,
             fall_peak: position.y,
         }
     }
@@ -116,7 +119,7 @@ impl Player {
             if input.sprint { FLY_SPRINT_SPEED } else { FLY_SPEED }
         } else {
             let base = if input.sprint { SPRINT_SPEED } else { WALK_SPEED };
-            if in_liquid { base * 0.6 } else { base }
+            if in_liquid { base * 0.6 } else { base * self.pace }
         };
 
         // Movement follows the keys at once: no easing, so no drifting.

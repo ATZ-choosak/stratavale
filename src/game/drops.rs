@@ -8,6 +8,8 @@ use crate::world::block::Block;
 
 /// Seconds before a fresh drop can be picked up, so it is seen to fall.
 const PICKUP_DELAY: f32 = 0.45;
+/// A thrown item is left alone for longer, so it gets away.
+const THROWN_DELAY: f32 = 1.6;
 /// Drops slide toward the player from this far, and are taken at this distance.
 const PULL: f32 = 2.2;
 const TAKE: f32 = 0.7;
@@ -20,11 +22,17 @@ pub struct Drop {
     pub position: Vec3,
     velocity: Vec3,
     pub age: f32,
+    /// Seconds before it can be picked up.
+    delay: f32,
 }
 
 #[derive(Default)]
 pub struct Drops {
     pub list: Vec<Drop>,
+    /// Where items fell into lava, since last drained.
+    pub burnt: Vec<Vec3>,
+    /// What was picked up, since last drained.
+    pub taken: Vec<Block>,
     count: u64,
 }
 
@@ -38,12 +46,21 @@ impl Drops {
             position: cell.as_vec3() + Vec3::new(0.5 + r(0) * 0.3, 0.35, 0.5 + r(10) * 0.3),
             velocity: Vec3::new(r(20) * 2.0, 2.6, r(30) * 2.0),
             age: 0.0,
+            delay: PICKUP_DELAY,
         });
+    }
+
+    /// Sends an item flying from `from`.
+    pub fn throw(&mut self, from: Vec3, velocity: Vec3, block: Block) {
+        self.count += 1;
+        self.list.push(Drop { block, position: from, velocity, age: 0.0, delay: THROWN_DELAY });
     }
 
     /// Moves every item and puts those the player reaches into `inventory`.
     pub fn update(&mut self, dt: f32, terrain: &impl Terrain, player: Vec3, inventory: &mut Inventory) -> usize {
         let mut picked = 0;
+        let burnt = &mut self.burnt;
+        let taken = &mut self.taken;
         let solid = |p: Vec3| terrain.block(p.floor().as_ivec3()).is_solid();
         let body = player + Vec3::Y * 0.7;
         self.list.retain_mut(|item| {
@@ -52,15 +69,20 @@ impl Drops {
             }
             item.age += dt;
             let here = terrain.block(item.position.floor().as_ivec3());
-            if item.age > LIFETIME || here.is_lava() {
+            if here.is_lava() {
+                burnt.push(item.position);
+                return false;
+            }
+            if item.age > LIFETIME {
                 return false;
             }
 
             let away = body - item.position;
             let distance = away.length();
-            let pulled = item.age > PICKUP_DELAY && distance < PULL;
+            let pulled = item.age > item.delay && distance < PULL;
             if pulled && distance < TAKE && inventory.add(item.block) {
                 picked += 1;
+                taken.push(item.block);
                 return false;
             }
             if solid(item.position) {
@@ -70,7 +92,7 @@ impl Drops {
                 return true;
             }
             if pulled {
-                item.velocity = item.velocity.lerp(away / distance * 6.0, (dt * 10.0).min(1.0));
+                item.velocity = item.velocity.lerp(away.normalize_or_zero() * 6.0, (dt * 10.0).min(1.0));
             } else if here.is_water() {
                 // Bob up to the surface and drift.
                 item.velocity = item.velocity.lerp(Vec3::Y * 0.8, (dt * 5.0).min(1.0));

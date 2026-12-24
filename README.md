@@ -21,8 +21,9 @@ window. They are stored in the `saves` folder next to `Cargo.toml`.
 ## Settings
 
 Open **Settings** from the title screen or the pause menu: view distance, mouse
-speed, field of view, VSync, shadows, head bob, clouds, day and night, and
-sound volume (0 turns sound off).
+speed, field of view, VSync, shadow quality (Off, Low, Medium, High, Ultra),
+head bob, clouds, day and night, sound volume, music volume and **Controls**,
+where every key can be changed. A volume of 0 turns that sound off.
 
 ## Controls
 
@@ -30,6 +31,7 @@ sound volume (0 turns sound off).
 | --- | --- |
 | Mouse | Look |
 | W A S D | Move |
+| Q | Drop one of the held item |
 | Space | Jump / swim up / fly up |
 | Left Shift | Fly down |
 | Left Ctrl | Sprint |
@@ -38,8 +40,9 @@ sound volume (0 turns sound off).
 | Right mouse | Place block, fill or empty a bucket |
 | Middle mouse | Pick the block you look at (creative) |
 | 1-9, mouse wheel | Choose a hotbar slot |
-| I | Inventory (creative) or backpack (survival) |
+| E | Inventory (creative) or backpack (survival); drag items to move them |
 | L | Headlamp |
+| C | Recipe book |
 | Esc | Pause menu / close a screen |
 | F3 | Change view: first person, from behind, from the front |
 | F11 | Fullscreen |
@@ -49,13 +52,17 @@ sound volume (0 turns sound off).
 - **Creative:** every block, never runs out, breaks instantly, flying, no damage.
 - **Survival:** start with an empty bucket. Broken blocks drop on the ground;
   walk close to pick them up. Placing uses them up.
-  Falling, drowning and lava hurt; health comes back after a few seconds.
+  Falling, drowning, lava and cactus hurt. Health comes back after a few
+  seconds while you are fed.
 
 You can switch mode from the pause menu.
 
 ## World
 
-- A full day and night takes 10 minutes, with sun, moon, stars and shadows.
+- A full day and night takes 10 minutes, with sun, stars, shadows and a moon
+  that goes through its phases over 8 days.
+- Snow keeps falling in snowy country, which lies in cold regions and on high
+  peaks, well away from deserts. Worlds saved before 1.6 keep their old land.
 - Weather changes by itself: clear, rain, thunderstorm (with lightning) and
   snow. Snowfall settles on the ground and melts afterwards. No rain or snow
   falls in the desert.
@@ -73,10 +80,43 @@ You can switch mode from the pause menu.
   calm until you hit it, then it bites back (survival only).
 - In survival, hearts show health and O2 bubbles appear under water.
 
+## Crafting
+
+Press **C**, or right click a workbench, furnace or anvil (hold Shift to build
+against one instead). The recipe book shows what you have, what is missing and
+where to find it, and can pin one recipe to the screen.
+
+Start by punching a tree: wood to planks, planks to a workbench, then a wooden
+pick. Rock gives nothing without a good enough pick:
+
+| Pick | Also gets |
+| --- | --- |
+| Wooden | Stone, coal |
+| Stone | Copper ore |
+| Copper | Iron ore |
+| Iron | Lumen crystal |
+
+Axes chop wood faster. One lump of coal heats eight smelts.
+
+In survival a checklist leads through the first steps (turn it off under
+Settings), and achievements are listed in the pause menu.
+
+## Food, temperature and light
+
+- Food runs down with time, faster when you sprint. Pigs, cows, fish and bears
+  leave meat: hold it and keep the right button down to eat. Hungry players
+  cannot sprint, and starving hurts.
+- Snow and high peaks are cold, the desert is hot by day, nights are cooler,
+  and rain or water makes you wet. Frost, heat haze or water drops show at the
+  screen edge. Extreme cold or heat slowly hurts. A held torch warms you.
+- A torch lights the way while held and stays where you place it, on the top of
+  a block. Make more from coal ore and a stick.
+- Items thrown into lava burn up.
+
 ## Sound
 
-All sounds are made by code when the game starts, so there are no sound files:
-footsteps, mining, breaking and placing, water, buckets, picking up items,
+Sound effects are made by code when the game starts, so none need files:
+footsteps, mining, breaking and placing, water, buckets, picking up items, eating,
 animals, rain, wind, thunder and menu clicks. Thunder arrives after the flash.
 
 ### Your own sounds
@@ -96,6 +136,19 @@ The names are those of the files written by `--sounds` below; `step_` in
 front means the footstep version. Sounds without a line keep the built-in one.
 The file is not committed to git. Only share sounds you have the right to share.
 
+### Music
+
+Music comes only from your own `.ogg` files, listed in the same file. A piece
+is picked to suit the time of day, with a quiet spell between pieces:
+
+```text
+music_menu=music/title.ogg
+music_morning=music/morning*.ogg
+music_day=music/day*.ogg
+music_evening=music/evening*.ogg
+music_night=music/night*.ogg
+```
+
 To listen to each sound outside the game, write them as WAV files:
 
 ```powershell
@@ -104,7 +157,8 @@ cargo run --release -- --sounds sounds-preview
 
 ## Not yet included
 
-Crafting, tools, music and animal drops. Animals and dropped items are not
+Farming, seasons, weapons, vehicles, villages, chests, beds, tool wear,
+multiplayer and wall torches. Animals and dropped items are not
 saved.
 
 ## Code
@@ -114,7 +168,7 @@ saved.
 | `src/app/` | Window and game loop (`mod.rs`, `frame.rs`), controls (`input.rs`), opening and saving worlds (`worlds.rs`), command line (`cli.rs`), test pictures (`screenshot.rs`) |
 | `src/audio/` | Sound generator (`synth.rs`) and mixer |
 | `src/world/` | Blocks, chunks, terrain generation, chunk meshes, flowing water and lava |
-| `src/game/` | The player session, inventory, health, movement, animals, dropped items, time and weather |
+| `src/game/` | The player session, commands, crafting, tutorial and achievements, inventory, health, movement, animals, dropped items, time and weather |
 | `src/graphics/` | Renderer and shader, scene building, effects, animal and player models, block textures |
 | `src/ui/` | Menus (`screens.rs`), HUD and slots (`hud.rs`), drawing basics (`canvas.rs`), pixel font |
 | `src/storage/` | Saved worlds and settings |

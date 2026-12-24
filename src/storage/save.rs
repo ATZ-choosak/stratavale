@@ -13,6 +13,7 @@ use crate::game::{Mode, SLOTS, Stack};
 use crate::noise;
 use crate::storage::settings::Settings;
 use crate::world::block::Block;
+use crate::world::worldgen::TERRAIN;
 
 const MAGIC: &[u8; 4] = b"SVE1";
 const RECORD: usize = 13;
@@ -36,6 +37,18 @@ pub struct WorldMeta {
     pub air: f32,
     pub selected: usize,
     pub slots: Vec<(usize, Stack)>,
+    pub food: f32,
+    /// Days gone by.
+    pub day: u32,
+    /// Which terrain rules the world was made with.
+    pub terrain: u32,
+    /// Smelting left in the last lump of coal.
+    pub heat: u32,
+    /// Tutorial goals and achievements, one bit each.
+    pub goals: u32,
+    pub earned: u32,
+    /// The recipe kept on screen.
+    pub pinned: Option<Block>,
 }
 
 impl WorldMeta {
@@ -55,6 +68,13 @@ impl WorldMeta {
             air: 10.0,
             selected: 0,
             slots: Vec::new(),
+            food: 20.0,
+            day: 0,
+            terrain: TERRAIN,
+            heat: 0,
+            goals: 0,
+            earned: 0,
+            pinned: None,
         }
     }
 
@@ -74,6 +94,11 @@ impl WorldMeta {
             self.air,
             self.selected,
         );
+        text += &format!("food={}\nday={}\nterrain={}\n", self.food, self.day, self.terrain);
+        text += &format!("heat={}\ngoals={}\nearned={}\n", self.heat, self.goals, self.earned);
+        if let Some(block) = self.pinned {
+            text += &format!("pinned={}\n", block as u8);
+        }
         if let Some(p) = self.position {
             text += &format!("position={},{},{}\n", p.x, p.y, p.z);
         }
@@ -86,6 +111,8 @@ impl WorldMeta {
     /// None if the essential fields are missing.
     fn from_text(text: &str) -> Option<Self> {
         let mut meta = Self::new("", 0, Mode::Survival);
+        // A file that does not say is from before there was a choice.
+        meta.terrain = 1;
         let (mut has_name, mut has_seed) = (false, false);
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
             match key {
@@ -108,6 +135,13 @@ impl WorldMeta {
                 "flying" => meta.flying = value == "true",
                 "health" => meta.health = value.parse().unwrap_or(20.0),
                 "air" => meta.air = value.parse().unwrap_or(10.0),
+                "food" => meta.food = value.parse().unwrap_or(20.0),
+                "day" => meta.day = value.parse().unwrap_or(0),
+                "terrain" => meta.terrain = value.parse().unwrap_or(1),
+                "heat" => meta.heat = value.parse().unwrap_or(0),
+                "goals" => meta.goals = value.parse().unwrap_or(0),
+                "earned" => meta.earned = value.parse().unwrap_or(0),
+                "pinned" => meta.pinned = value.parse().ok().and_then(Block::from_u8),
                 "selected" => meta.selected = value.parse().unwrap_or(0).min(8),
                 "position" => {
                     let parts: Vec<f32> = value.split(',').filter_map(|v| v.parse().ok()).collect();

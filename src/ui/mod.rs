@@ -1,16 +1,22 @@
 //! On-screen interface: drawing primitives, the HUD and the menu screens.
 
 mod canvas;
+mod craft;
 pub mod font;
 mod hud;
+mod overlay;
 mod screens;
 
 use bytemuck::{Pod, Zeroable};
 
+pub use craft::CraftView;
+
+use crate::game::craft::{Category, recipe_for};
 use crate::game::sky::Weather;
-use crate::game::{HOTBAR, Inventory, MAX_AIR, Mode, Session};
+use crate::game::{FELT, HOTBAR, HUNGRY, Inventory, MAX_AIR, Mode, Session};
 use crate::graphics::texture;
 use crate::noise;
+use crate::storage::keys::Bind;
 use crate::storage::settings::{Setting, Settings};
 use crate::world::block::Block;
 use canvas::Canvas;
@@ -45,9 +51,13 @@ pub enum Screen {
     Worlds,
     Create,
     Settings,
+    /// Choosing keys.
+    Controls,
     Playing,
     Paused,
     Inventory,
+    Crafting,
+    Achievements,
     Dead,
 }
 
@@ -115,10 +125,23 @@ pub enum Action {
     SaveAndQuit,
     Respawn,
     Adjust(Setting, i32),
+    Controls,
+    Rebind(Bind),
+    ResetKeys,
     /// An inventory slot.
     Slot(usize),
     /// A block in the creative catalogue.
     Take(Block),
+    OpenCrafting,
+    CraftTab(Category),
+    /// Show a recipe.
+    Recipe(usize),
+    /// Switch between all recipes and those that can be made.
+    CraftReady,
+    Craft,
+    /// Keep the shown recipe on screen, or stop.
+    Pin,
+    Achievements,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -135,6 +158,14 @@ impl Rect {
     }
 }
 
+/// What is being dragged across the inventory.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Drag {
+    Slot(usize),
+    /// A fresh block from the creative catalogue.
+    New(Block),
+}
+
 /// Everything the interface shows.
 pub struct UiState<'a> {
     pub screen: Screen,
@@ -148,7 +179,11 @@ pub struct UiState<'a> {
     pub form: &'a CreateForm,
     pub mouse: (f32, f32),
     /// Survival slot picked up and waiting to be swapped.
-    pub held_slot: Option<usize>,
+    pub dragging: Option<Drag>,
+    /// The action waiting for its new key.
+    pub rebinding: Option<Bind>,
+    /// Seconds since the program started.
+    pub time: f32,
     pub weather: Weather,
     pub time_name: &'a str,
     /// 1 just after being hurt, fading to 0.
@@ -156,11 +191,16 @@ pub struct UiState<'a> {
     pub crosshair: bool,
     /// Something that went wrong, shown on menus.
     pub message: &'a str,
+    pub craft: CraftView,
+    /// The pick the block being mined needs, if the held one will not do.
+    pub missing_pick: Option<u8>,
 }
 
 pub struct Frame {
     pub vertices: Vec<UiVertex>,
     pub buttons: Vec<(Rect, Action)>,
+    /// The inventory window, so a drop outside it can be told apart.
+    pub panel: Option<Rect>,
 }
 
 impl Frame {
@@ -172,8 +212,13 @@ impl Frame {
 pub fn draw(state: &UiState, width: u32, height: u32) -> Frame {
     let (width, height) = (width as f32, height as f32);
     let unit = (height / 360.0).min(width / 520.0).floor().clamp(1.0, 5.0);
-    let mut c =
-        Canvas { frame: Frame { vertices: Vec::new(), buttons: Vec::new() }, width, height, unit, mouse: state.mouse };
+    let mut c = Canvas {
+        frame: Frame { vertices: Vec::new(), buttons: Vec::new(), panel: None },
+        width,
+        height,
+        unit,
+        mouse: state.mouse,
+    };
     let full = Rect { x: 0.0, y: 0.0, w: width, h: height };
     let shade = match state.screen {
         Screen::Playing => None,
@@ -187,11 +232,19 @@ pub fn draw(state: &UiState, width: u32, height: u32) -> Frame {
 
     match state.screen {
         Screen::Playing => {
+            if state.session.mode == Mode::Survival {
+                let vitals = &state.session.vitals;
+                let beyond = |x: f32| ((x - (FELT - 0.1)) / 0.4).clamp(0.0, 1.0);
+                c.frost(beyond(-vitals.warmth));
+                c.heat(beyond(vitals.warmth), state.time);
+                c.droplets(vitals.wet, state.time);
+            }
             c.blood(state.hurt);
             if state.crosshair {
                 c.crosshair();
             }
             c.hud(state);
+            c.guidance(state);
             // The hotbar is not clickable while playing.
             c.frame.buttons.clear();
             if let Some((_, progress)) = state.session.mining {
@@ -201,10 +254,13 @@ pub fn draw(state: &UiState, width: u32, height: u32) -> Frame {
             }
         }
         Screen::Inventory => c.inventory_screen(state),
+        Screen::Crafting => c.crafting_screen(state),
+        Screen::Achievements => c.achievements_screen(state),
         Screen::Title => c.title_screen(state),
         Screen::Worlds => c.worlds_screen(state),
         Screen::Create => c.create_screen(state),
         Screen::Settings => c.settings_screen(state),
+        Screen::Controls => c.controls_screen(state),
         Screen::Paused => c.pause_screen(state),
         Screen::Dead => {
             c.heading("You died");
@@ -235,12 +291,16 @@ mod tests {
             armed: Some(1),
             form: &CreateForm::default(),
             mouse: (-1.0, -1.0),
-            held_slot: None,
+            dragging: Some(Drag::New(Block::Stone)),
+            rebinding: None,
+            time: 1.0,
             weather: Weather::Clear,
             time_name: "Noon",
             hurt: 0.5,
             crosshair: true,
             message: "",
+            craft: CraftView::default(),
+            missing_pick: None,
         };
         draw(&state, width, height)
     }
@@ -249,7 +309,7 @@ mod tests {
     fn menus_fit_on_screen_and_buttons_do_not_overlap() {
         use Screen::*;
         for (w, h) in [(640, 360), (1280, 720), (1920, 1080), (800, 900)] {
-            for screen in [Title, Worlds, Create, Settings, Paused, Inventory, Dead] {
+            for screen in [Title, Worlds, Create, Settings, Controls, Paused, Inventory, Crafting, Achievements, Dead] {
                 for mode in [Mode::Survival, Mode::Creative] {
                     let f = frame(screen, mode, w, h);
                     for (i, (a, _)) in f.buttons.iter().enumerate() {

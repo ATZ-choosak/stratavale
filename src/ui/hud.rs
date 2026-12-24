@@ -101,13 +101,14 @@ impl Canvas {
         self.slot_row(y, 0, &session.inventory, survival, Some(session.inventory.selected));
 
         if let Some(block) = session.inventory.selected_block() {
-            let lift = if survival { 32.0 } else { 14.0 };
+            let lift = if survival { 46.0 } else { 14.0 };
             self.centered(y - lift * u, u, block.name(), WHITE);
         }
         if survival {
+            let vitals = &session.vitals;
             let row = y - 14.0 * u;
             // Ten hearts, two health each; they shake after a hit.
-            let health = session.vitals.health.ceil() as i32;
+            let health = vitals.health.ceil() as i32;
             for i in 0..10 {
                 let shake = if state.hurt > 0.0 {
                     ((state.hurt * 40.0 + i as f32 * 2.3).sin() * 2.0 * state.hurt).round() * u
@@ -117,15 +118,57 @@ impl Canvas {
                 let fill = (health - i * 2).clamp(0, 2);
                 self.heart(left + i as f32 * 10.0 * u, row + shake, fill);
             }
-            if session.vitals.air < MAX_AIR {
-                let bubbles = session.vitals.air.ceil() as i32;
-                let first = left + width - 99.0 * u;
-                self.text(first - 15.0 * u, row + u, u, "O2", [150, 214, 255, 255]);
+            // Food on the right, emptying from the middle outward.
+            let food = vitals.food.ceil() as i32;
+            let first = left + width - 99.0 * u;
+            for i in 0..10 {
+                let fill = (food - (9 - i) * 2).clamp(0, 2);
+                self.drumstick(first + i as f32 * 10.0 * u, row, fill);
+            }
+            if vitals.air < MAX_AIR {
+                let bubbles = vitals.air.ceil() as i32;
+                self.text(first - 15.0 * u, row - 9.0 * u, u, "O2", [150, 214, 255, 255]);
                 for i in 0..10 {
-                    self.bubble(first + i as f32 * 10.0 * u, row, i < bubbles);
+                    self.bubble(first + i as f32 * 10.0 * u, row - 10.0 * u, i < bubbles);
                 }
             }
+            let states = [
+                (vitals.warmth < -FELT, "Cold", [170, 220, 255, 255]),
+                (vitals.warmth > FELT, "Hot", [255, 160, 70, 255]),
+                (vitals.wet > 0.3, "Wet", [110, 170, 240, 255]),
+                (vitals.food <= HUNGRY, "Hungry", [236, 190, 110, 255]),
+            ];
+            let mut x = left;
+            for (_, name, color) in states.into_iter().filter(|s| s.0) {
+                self.text(x, row - 9.0 * u, u, name, color);
+                x += Self::text_width(name, u) + 6.0 * u;
+            }
         }
+    }
+
+    /// `fill`: 0 eaten, 1 half, 2 full.
+    pub(super) fn drumstick(&mut self, x: f32, y: f32, fill: i32) {
+        const LEG: [&str; 9] = [
+            "   ####  ",
+            "  #o*oo# ",
+            " #o*oooo#",
+            " #oooooo#",
+            " #ooooo# ",
+            "  #ooo#  ",
+            " ##b##   ",
+            "#bbb#    ",
+            "#b##     ",
+        ];
+        self.sprite(x, y, &LEG, |c, col| {
+            let meat = fill == 2 || (fill == 1 && col >= 5);
+            match c {
+                '#' => Some([44, 22, 12, 255]),
+                'b' => Some([236, 228, 208, 255]),
+                '*' if meat => Some([242, 180, 112, 255]),
+                'o' | '*' => Some(if meat { [182, 100, 48, 255] } else { [70, 52, 44, 220] }),
+                _ => None,
+            }
+        });
     }
 
     /// Pixel art from rows of characters; each character picks a colour.

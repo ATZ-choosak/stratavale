@@ -1,5 +1,6 @@
 //! Playing sounds: a small mixer feeding the computer's sound device.
 
+pub mod music;
 pub mod pack;
 pub mod synth;
 
@@ -11,6 +12,8 @@ use cpal::{FromSample, SizedSample};
 
 use crate::noise;
 
+pub use music::Mood;
+use music::{Playlist, Song};
 use pack::Pack;
 pub use synth::Sound;
 
@@ -71,6 +74,12 @@ struct Mixer {
     /// Current loudness and position of the rain and wind loops.
     loops: [(Sound, f32, usize); 2],
     muffle: [f32; 2],
+    /// The piece playing and how far into it, with its current loudness.
+    song: Option<(Song, usize)>,
+    song_level: f32,
+    /// Where the loudness is heading: 0 fades the piece away.
+    song_target: f32,
+    music_volume: f32,
 }
 
 impl Mixer {
@@ -84,6 +93,10 @@ impl Mixer {
             ambience: Ambience::default(),
             loops: [(Sound::Rain, 0.0, 0), (Sound::Wind, 0.0, 0)],
             muffle: [0.0; 2],
+            song: None,
+            song_level: 0.0,
+            song_target: 1.0,
+            music_volume: 0.5,
         }
     }
 
@@ -107,6 +120,21 @@ impl Mixer {
             right: gain * (1.0 + pan).min(1.0),
             wait: (delay * self.rate) as usize,
         });
+    }
+
+    /// The next moment of the music.
+    fn music(&mut self) -> [f32; 2] {
+        let Some((song, at)) = &mut self.song else { return [0.0; 2] };
+        // Two seconds or so to fade.
+        let slide = 0.5 / self.rate;
+        self.song_level += (self.song_target - self.song_level).clamp(-slide, slide);
+        let frame = song.get(*at).copied();
+        *at += 1;
+        let gain = self.song_level * self.music_volume;
+        if frame.is_none() || (self.song_target == 0.0 && self.song_level <= 0.0) {
+            self.song = None;
+        }
+        frame.map_or([0.0; 2], |f| f.map(|s| s * gain))
     }
 
     /// The next moment of sound, as left and right.
@@ -143,13 +171,14 @@ impl Mixer {
             out[1] += s;
         }
 
-        for (channel, held) in out.iter_mut().zip(&mut self.muffle) {
+        let music = self.music();
+        for (channel, (held, music)) in out.iter_mut().zip(self.muffle.iter_mut().zip(music)) {
             *held += (*channel - *held) * 0.07;
             if self.ambience.underwater {
                 *channel = *held;
             }
             // Loud moments are rounded off instead of crackling.
-            *channel = (*channel * self.volume).tanh();
+            *channel = (*channel * self.volume + music).tanh();
         }
         out
     }
@@ -159,13 +188,15 @@ impl Mixer {
 #[derive(Default)]
 pub struct Audio {
     device: Option<(cpal::Stream, Arc<Mutex<Mixer>>)>,
+    playlist: Playlist,
 }
 
 impl Audio {
     /// Opens the default output, or stays silent and says why.
     pub fn open(list: &Path) -> Self {
-        match open_stream(&Pack::load(list)) {
-            Ok(device) => Self { device: Some(device) },
+        let pack = Pack::load(list);
+        match open_stream(&pack) {
+            Ok(device) => Self { device: Some(device), playlist: Playlist::new(&pack) },
             Err(e) => {
                 eprintln!("no sound: {e}");
                 Self::default()
@@ -188,6 +219,25 @@ impl Audio {
     /// The underfoot version of a material.
     pub fn step(&self, sound: Sound, gain: f32, pan: f32, pitch: f32) {
         self.with(|m| m.play(sound, true, gain, pan, pitch, 0.0));
+    }
+
+    /// Keeps music suited to `mood` playing, at `volume` 0..1.
+    pub fn music(&mut self, mood: Mood, volume: f32, dt: f32) {
+        let changed = self.playlist.turn_to(mood);
+        let Some((_, mixer)) = &self.device else { return };
+        let Ok(mut mixer) = mixer.lock() else { return };
+        mixer.music_volume = volume * 0.8;
+        if changed {
+            mixer.song_target = 0.0;
+        }
+        if mixer.song.is_none()
+            && volume > 0.0
+            && let Some(song) = self.playlist.next(dt, mixer.rate)
+        {
+            mixer.song = Some((song, 0));
+            mixer.song_level = 0.0;
+            mixer.song_target = 1.0;
+        }
     }
 
     /// Sets the overall volume, 0..1, and the background.

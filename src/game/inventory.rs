@@ -27,6 +27,7 @@ pub struct Stack {
     pub count: u32,
 }
 
+#[derive(Clone)]
 pub struct Inventory {
     /// The first `HOTBAR` slots are the hotbar.
     pub slots: [Option<Stack>; SLOTS],
@@ -42,6 +43,7 @@ impl Inventory {
                 *slot = Some(Stack { block, count: 1 });
             }
         }
+
         let mut inventory = Self { slots, selected: 0 };
         inventory.ensure_bucket(mode);
         inventory
@@ -65,7 +67,28 @@ impl Inventory {
         }
     }
 
-    /// Survival cannot craft yet, so it is always given one bucket.
+    /// How many of `block` are carried.
+    pub fn count(&self, block: Block) -> u32 {
+        self.slots.iter().flatten().filter(|s| s.block == block).map(|s| s.count).sum()
+    }
+
+    /// Takes away up to `count` of `block`.
+    pub fn remove(&mut self, block: Block, mut count: u32) {
+        for slot in &mut self.slots {
+            if let Some(stack) = slot
+                && stack.block == block
+            {
+                let taken = stack.count.min(count);
+                stack.count -= taken;
+                count -= taken;
+                if stack.count == 0 {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    /// Buckets cannot be crafted yet, so survival is always given one.
     pub(super) fn ensure_bucket(&mut self, mode: Mode) {
         let has = self.slots.iter().flatten().any(|s| s.block.is_bucket());
         if mode == Mode::Survival
@@ -115,8 +138,40 @@ impl Inventory {
         }
     }
 
+    /// Drags one slot onto another: like stacks merge, others change places.
+    pub fn move_slot(&mut self, from: usize, to: usize) {
+        if from == to {
+            return;
+        }
+        match (self.slots[from], self.slots[to]) {
+            (Some(a), Some(b)) if a.block == b.block && a.count + b.count <= MAX_STACK => {
+                self.slots[to] = Some(Stack { block: a.block, count: a.count + b.count });
+                self.slots[from] = None;
+            }
+            _ => self.slots.swap(from, to),
+        }
+    }
+
     /// Selects the hotbar slot `steps` away, wrapping around.
     pub fn scroll(&mut self, steps: i32) {
         self.selected = (self.selected as i32 + steps).rem_euclid(HOTBAR as i32) as usize;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dragging_merges_like_stacks_and_swaps_others() {
+        let mut inventory = Inventory::new(Mode::Survival);
+        let stack = |block, count| Some(Stack { block, count });
+        inventory.slots[0] = stack(Block::Dirt, 3);
+        inventory.slots[1] = stack(Block::Dirt, 2);
+        inventory.slots[2] = stack(Block::Stone, 1);
+        inventory.move_slot(0, 1);
+        assert_eq!((inventory.slots[0], inventory.slots[1]), (None, stack(Block::Dirt, 5)));
+        inventory.move_slot(1, 2);
+        assert_eq!((inventory.slots[1], inventory.slots[2]), (stack(Block::Stone, 1), stack(Block::Dirt, 5)));
     }
 }

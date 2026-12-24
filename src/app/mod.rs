@@ -21,17 +21,21 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::app::cli::Options;
 use crate::audio::Audio;
+use crate::game::climate::Air;
+use crate::game::command::{Action as Deed, Command};
+use crate::game::craft::RECIPES;
 use crate::game::player::{Input, Player};
 use crate::game::sky::{Environment, Weather};
 use crate::game::{Buttons, HOTBAR, Mode, SLOTS, Session, Stack};
 use crate::graphics::fx::Debris;
 use crate::graphics::renderer::{self, Renderer};
 use crate::graphics::scene;
+use crate::storage::keys::Bind;
 use crate::storage::save::{self, Store, WorldMeta};
 use crate::storage::settings::{Setting, Settings};
-use crate::ui::{self, Action, CreateForm, Field, Screen, UiState, WORLDS_PER_PAGE};
+use crate::ui::{self, Action, CraftView, CreateForm, Drag, Field, Screen, UiState, WORLDS_PER_PAGE};
 use crate::world::chunk::HEIGHT;
-use crate::world::worldgen::Biome;
+use crate::world::worldgen::{Biome, TERRAIN};
 use crate::world::{MeshEvent, World};
 
 /// Radians of turn per mouse count at the middle speed setting.
@@ -39,6 +43,7 @@ const MOUSE_SENSITIVITY: f32 = 0.0022;
 /// Two presses of Space within this many seconds toggle creative flight.
 const DOUBLE_TAP: f32 = 0.3;
 const AUTOSAVE_SECONDS: f32 = 60.0;
+// The number keys always choose from the hotbar.
 const HOTBAR_KEYS: [KeyCode; HOTBAR] = [
     KeyCode::Digit1,
     KeyCode::Digit2,
@@ -96,7 +101,19 @@ struct App {
     mouse: (f32, f32),
     wheel: f32,
     frame: Option<ui::Frame>,
-    held_slot: Option<usize>,
+    dragging: Option<Drag>,
+    craft: CraftView,
+    /// Time not yet turned into game steps.
+    owed: f32,
+    /// Where the player stood before the latest step, to draw in between.
+    previous: Vec3,
+    /// The action waiting for its new key.
+    rebinding: Option<Bind>,
+    /// Terrain rules of the loaded world.
+    terrain: u32,
+    /// Eased strength of the lens flare and of the snowfall of cold country.
+    flare: f32,
+    flurry: f32,
     captured: bool,
     headlamp: bool,
     perspective: scene::Perspective,
@@ -125,7 +142,8 @@ impl App {
         let worlds = store.list();
         // The title screen shows the world played last.
         let seed = worlds.first().map_or(fallback_seed, |w| w.1.seed);
-        let world = World::new(seed, settings.distance);
+        let terrain = worlds.first().map_or(TERRAIN, |w| w.1.terrain);
+        let world = World::with_terrain(seed, settings.distance, terrain);
         let spawn = spawn_point(&world);
         let now = Instant::now();
         Self {
@@ -156,7 +174,14 @@ impl App {
             mouse: (-1.0, -1.0),
             wheel: 0.0,
             frame: None,
-            held_slot: None,
+            dragging: None,
+            craft: CraftView::default(),
+            owed: 0.0,
+            previous: spawn,
+            rebinding: None,
+            terrain,
+            flare: 0.0,
+            flurry: 0.0,
             captured: false,
             headlamp: false,
             perspective: scene::Perspective::First,
@@ -232,7 +257,8 @@ impl App {
         // Keys and buttons held on the old screen must not carry over.
         self.input = Input::default();
         self.buttons = Buttons::default();
-        self.held_slot = None;
+        self.dragging = None;
+        self.rebinding = None;
         self.armed = None;
         self.frame = None;
         self.session.mining = None;
@@ -343,6 +369,27 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(60), "world did not load");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn the_game_moves_in_whole_steps_whatever_the_frame_rate() {
+        let mut fell = Vec::new();
+        for (frames, dt) in [(30, 1.0 / 30.0), (144, 1.0 / 144.0)] {
+            let dir = std::env::temp_dir().join(format!("stratavale-steps-{frames}-{}", std::process::id()));
+            let mut app = App::new(Store::new(dir.clone()), 5);
+            app.form.mode = Mode::Survival;
+            app.create_world();
+            play_until_loaded(&mut app);
+            let up = app.session.player.position + Vec3::Y * 30.0;
+            app.session.player.teleport(up);
+            for _ in 0..frames {
+                app.advance(dt);
+            }
+            fell.push(up.y - app.session.player.position.y);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        // A second of falling, give or take one step.
+        assert!((fell[0] - fell[1]).abs() < 1.0 && fell[0] > 5.0, "{fell:?}");
     }
 
     #[test]

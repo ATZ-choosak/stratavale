@@ -57,6 +57,8 @@ pub struct Bolt {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Environment {
+    /// Days gone by, which turns the moon.
+    pub day: u32,
     /// 0..1: 0 sunrise, 0.25 noon, 0.5 sunset, 0.75 midnight.
     pub time: f32,
     pub weather: Weather,
@@ -78,6 +80,7 @@ pub struct Environment {
 impl Environment {
     pub fn new(time: f32, weather: Weather) -> Self {
         let mut env = Self {
+            day: 0,
             time,
             weather,
             rain: 0.0,
@@ -131,7 +134,9 @@ impl Environment {
 
     pub fn update(&mut self, dt: f32, day_cycle: bool, seed: u64) {
         if day_cycle {
-            self.time = (self.time + dt / DAY_SECONDS).rem_euclid(1.0);
+            let next = self.time + dt / DAY_SECONDS;
+            self.day = self.day.wrapping_add(next.floor() as u32);
+            self.time = next.rem_euclid(1.0);
         }
         self.remaining -= dt;
         if self.remaining <= 0.0 {
@@ -181,6 +186,12 @@ impl Environment {
     /// The colours of the sky and the light under the current conditions.
     pub fn sky(&self) -> SkyState {
         let mut sky = sky(self.time, self.rain);
+        sky.moon_phase = self.moon_phase() as f32 / 8.0;
+        // A full moon lights the night better than a sliver.
+        if sky.sun_direction.y < 0.0 {
+            let full = 1.0 - (sky.moon_phase * 2.0 - 1.0).abs();
+            sky.light_color *= 0.35 + 0.9 * full;
+        }
         let (storm, flash) = (self.storm, self.flash());
         // Thunder clouds are much darker than rain clouds.
         sky.ambient *= 1.0 - 0.35 * storm;
@@ -207,8 +218,16 @@ impl Environment {
     /// Jumps to the next named time and returns its name.
     pub fn skip_time(&mut self) -> &'static str {
         let next = PHASES.iter().find(|p| p.1 > self.time + 0.01).unwrap_or(&PHASES[0]);
+        if next.1 < self.time {
+            self.day = self.day.wrapping_add(1);
+        }
         self.time = next.1;
         next.0
+    }
+
+    /// 0 new moon, 4 full, in eight steps; it waxes, then wanes.
+    pub fn moon_phase(&self) -> u32 {
+        (self.day % 8 + 1) % 8
     }
 
     pub fn phase_name(&self) -> &'static str {
@@ -241,6 +260,8 @@ pub struct SkyState {
     pub wind: f32,
     /// How much closer the fog is than on a clear day, 0..1.
     pub thickness: f32,
+    /// 0..1 round the cycle: 0 new, 0.5 full.
+    pub moon_phase: f32,
 }
 
 fn smooth(lo: f32, hi: f32, x: f32) -> f32 {
@@ -287,6 +308,7 @@ pub fn sky(time: f32, rain: f32) -> SkyState {
         snow_cover: 0.0,
         wind: 1.0,
         thickness: 0.3 * rain,
+        moon_phase: 0.5,
     }
 }
 

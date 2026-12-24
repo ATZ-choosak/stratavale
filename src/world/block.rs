@@ -46,6 +46,34 @@ pub enum Block {
     Bucket,
     WaterBucket,
     LavaBucket,
+    // Added in 1.6, at the end so saved worlds keep their numbers.
+    /// Stands on a block and lights what is around it.
+    Torch,
+    Porkchop,
+    Beef,
+    BearMeat,
+    RawFish,
+    // Added in 1.7: copper, things to craft with and the places to do it.
+    CopperOre,
+    Planks,
+    Workbench,
+    Furnace,
+    Anvil,
+    Stick,
+    CopperIngot,
+    IronIngot,
+    WoodPick,
+    StonePick,
+    CopperPick,
+    IronPick,
+    StoneAxe,
+    IronAxe,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Pick,
+    Axe,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,12 +102,15 @@ pub const MAT_LAVA: u8 = 5;
 pub const MAT_LEAVES: u8 = 6;
 pub const MAT_BLADES: u8 = 7;
 pub const MAT_FLOWER: u8 = 8;
+pub const MAT_PLANKS: u8 = 9;
+pub const MAT_BENCH: u8 = 10;
+pub const MAT_FURNACE: u8 = 11;
 
 pub const GRASS_TOP: [u8; 3] = [78, 166, 112];
 
 impl Block {
     /// All blocks in numeric order, for reading saved games.
-    const ALL: [Block; 37] = {
+    const ALL: [Block; 56] = {
         use Block::*;
         [
             Air,
@@ -119,11 +150,30 @@ impl Block {
             Bucket,
             WaterBucket,
             LavaBucket,
+            Torch,
+            Porkchop,
+            Beef,
+            BearMeat,
+            RawFish,
+            CopperOre,
+            Planks,
+            Workbench,
+            Furnace,
+            Anvil,
+            Stick,
+            CopperIngot,
+            IronIngot,
+            WoodPick,
+            StonePick,
+            CopperPick,
+            IronPick,
+            StoneAxe,
+            IronAxe,
         ]
     };
 
     /// Every block a player can hold, in the order the inventory shows them.
-    pub const ITEMS: [Block; 24] = [
+    pub const ITEMS: [Block; 43] = [
         Block::Grass,
         Block::Dirt,
         Block::Stone,
@@ -148,6 +198,25 @@ impl Block {
         Block::Bucket,
         Block::WaterBucket,
         Block::LavaBucket,
+        Block::Torch,
+        Block::Porkchop,
+        Block::Beef,
+        Block::BearMeat,
+        Block::RawFish,
+        Block::CopperOre,
+        Block::Planks,
+        Block::Workbench,
+        Block::Furnace,
+        Block::Anvil,
+        Block::Stick,
+        Block::CopperIngot,
+        Block::IronIngot,
+        Block::WoodPick,
+        Block::StonePick,
+        Block::CopperPick,
+        Block::IronPick,
+        Block::StoneAxe,
+        Block::IronAxe,
     ];
 
     pub fn from_u8(value: u8) -> Option<Block> {
@@ -202,9 +271,73 @@ impl Block {
         matches!(self, Block::Bucket | Block::WaterBucket | Block::LavaBucket)
     }
 
-    /// Drawn as a flat picture, not as a cube.
+    /// Meat, and how much hunger it fills.
+    pub fn food(self) -> Option<f32> {
+        match self {
+            Block::Porkchop => Some(6.0),
+            Block::Beef => Some(8.0),
+            Block::BearMeat => Some(7.0),
+            Block::RawFish => Some(4.0),
+            _ => None,
+        }
+    }
+
+    /// Carried and used, but never put into the world.
+    pub fn is_item(self) -> bool {
+        self.is_bucket() || self.food().is_some() || self.tool().is_some() || self.is_material()
+    }
+
+    /// Something only there to be made into other things.
+    pub fn is_material(self) -> bool {
+        matches!(self, Block::Stick | Block::CopperIngot | Block::IronIngot)
+    }
+
+    /// What kind of tool this is, and how good: 1 wood up to 4 iron.
+    pub fn tool(self) -> Option<(Tool, u8)> {
+        match self {
+            Block::WoodPick => Some((Tool::Pick, 1)),
+            Block::StonePick => Some((Tool::Pick, 2)),
+            Block::CopperPick => Some((Tool::Pick, 3)),
+            Block::IronPick => Some((Tool::Pick, 4)),
+            Block::StoneAxe => Some((Tool::Axe, 2)),
+            Block::IronAxe => Some((Tool::Axe, 4)),
+            _ => None,
+        }
+    }
+
+    /// The pick it takes to get anything out of this block; 0 for bare hands.
+    pub fn required_pick(self) -> u8 {
+        match self {
+            Block::Stone | Block::Slate | Block::Sandstone | Block::CoalOre | Block::Furnace | Block::Anvil => 1,
+            Block::CopperOre => 2,
+            Block::IronOre => 3,
+            Block::Lumen => 4,
+            _ => 0,
+        }
+    }
+
+    /// How many times faster than a bare hand `held` breaks this block.
+    pub fn speed_with(self, held: Option<Block>) -> f32 {
+        let wooden = matches!(self, Block::Wood | Block::Planks | Block::Workbench);
+        match held.and_then(Block::tool) {
+            Some((Tool::Pick, tier)) if self.required_pick() > 0 => 1.0 + tier as f32 * 1.2,
+            Some((Tool::Axe, tier)) if wooden => 1.0 + tier as f32 * 1.2,
+            _ => 1.0,
+        }
+    }
+
+    pub fn is_station(self) -> bool {
+        matches!(self, Block::Workbench | Block::Furnace | Block::Anvil)
+    }
+
+    /// Not a full cube: walked through and stops no light.
     pub fn is_flat(self) -> bool {
-        self.is_plant() || self.is_bucket()
+        self.is_plant() || self.is_item() || self == Block::Torch
+    }
+
+    /// Things that stand on a block and fall when it goes.
+    pub fn needs_support(self) -> bool {
+        self.is_plant() || self == Block::Torch
     }
 
     pub fn is_leaves(self) -> bool {
@@ -213,7 +346,7 @@ impl Block {
 
     /// Whether the crosshair can pick this block out.
     pub fn is_targetable(self) -> bool {
-        self.is_solid() || self.is_plant()
+        self.is_solid() || self.needs_support()
     }
 
     pub fn supports_plants(self) -> bool {
@@ -233,6 +366,7 @@ impl Block {
     pub fn emission(self) -> u8 {
         match self {
             Block::Lumen => 11,
+            Block::Torch => 14,
             _ if self.is_lava() => 14,
             _ => 0,
         }
@@ -262,9 +396,28 @@ impl Block {
             Block::Bucket => "Bucket",
             Block::WaterBucket => "Water bucket",
             Block::LavaBucket => "Lava bucket",
+            Block::Torch => "Torch",
+            Block::Porkchop => "Pork",
+            Block::Beef => "Beef",
+            Block::BearMeat => "Bear meat",
+            Block::RawFish => "Fish meat",
             Block::CoalOre => "Coal ore",
             Block::IronOre => "Iron ore",
             Block::Lumen => "Lumen crystal",
+            Block::CopperOre => "Copper ore",
+            Block::Planks => "Planks",
+            Block::Workbench => "Workbench",
+            Block::Furnace => "Furnace",
+            Block::Anvil => "Anvil",
+            Block::Stick => "Stick",
+            Block::CopperIngot => "Copper ingot",
+            Block::IronIngot => "Iron ingot",
+            Block::WoodPick => "Wooden pick",
+            Block::StonePick => "Stone pick",
+            Block::CopperPick => "Copper pick",
+            Block::IronPick => "Iron pick",
+            Block::StoneAxe => "Stone axe",
+            Block::IronAxe => "Iron axe",
             _ if self.is_water() => "Water",
             _ => "Lava",
         }
@@ -275,10 +428,10 @@ impl Block {
         match self {
             Block::Air | Block::Bedrock => None,
             _ if self.is_liquid() => None,
-            _ if self.is_plant() => Some(0.05),
+            _ if self.needs_support() => Some(0.05),
             Block::Leaves | Block::AmberLeaves | Block::PineLeaves => Some(0.3),
             Block::Dirt | Block::Grass | Block::Sand | Block::Snow | Block::Gravel | Block::Cactus => Some(0.6),
-            Block::Wood | Block::Sandstone => Some(1.3),
+            Block::Wood | Block::Sandstone | Block::Planks | Block::Workbench => Some(1.3),
             Block::Stone => Some(1.8),
             Block::Slate => Some(2.5),
             _ => Some(2.8),
@@ -313,8 +466,23 @@ impl Block {
             Block::YellowFlower => ([246, 206, 62], MAT_FLOWER),
             Block::BlueFlower => ([102, 134, 236], MAT_FLOWER),
             Block::Bucket | Block::WaterBucket | Block::LavaBucket => ([170, 178, 188], MAT_PLAIN),
+            Block::Torch => ([150, 108, 68], MAT_PLAIN),
+            Block::Porkchop => ([236, 140, 140], MAT_PLAIN),
+            Block::Beef => ([186, 64, 60], MAT_PLAIN),
+            Block::BearMeat => ([134, 62, 66], MAT_PLAIN),
+            Block::RawFish => ([214, 150, 130], MAT_PLAIN),
             Block::Cactus => ([86, 142, 60], MAT_PLAIN),
             Block::CoalOre => ([38, 36, 38], MAT_ORE),
+            Block::CopperOre => ([232, 126, 66], MAT_ORE),
+            Block::Planks => ([188, 148, 96], MAT_PLANKS),
+            Block::Workbench => ([162, 112, 68], MAT_BENCH),
+            Block::Furnace => ([112, 108, 108], MAT_FURNACE),
+            Block::Anvil => ([66, 68, 80], MAT_PLAIN),
+            Block::Stick => ([150, 108, 68], MAT_PLAIN),
+            Block::CopperIngot | Block::CopperPick => ([224, 132, 78], MAT_PLAIN),
+            Block::IronIngot | Block::IronPick | Block::IronAxe => ([214, 220, 228], MAT_PLAIN),
+            Block::WoodPick => ([188, 148, 96], MAT_PLAIN),
+            Block::StonePick | Block::StoneAxe => ([144, 140, 136], MAT_PLAIN),
             Block::IronOre => ([212, 148, 108], MAT_ORE),
             Block::Lumen => ([96, 236, 224], MAT_GLOW),
             _ if self.is_water() => ([48, 112, 190], MAT_WATER),

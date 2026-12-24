@@ -257,6 +257,9 @@ pub struct Figure {
     pub hurt: f32,
     pub time: f32,
     pub flying: bool,
+    /// How far into the swimming pose, and where in the stroke.
+    pub swim: f32,
+    pub stroke: f32,
 }
 
 /// The whole player, for the third-person views.
@@ -268,10 +271,18 @@ pub fn player(out: &mut Vec<FxVertex>, f: &Figure, light: Vec3) {
     const TROUSERS: [u8; 3] = [58, 62, 92];
     const BOOTS: [u8; 3] = [78, 56, 44];
     let light = if f.hurt > 0.3 { light * Vec3::new(1.5, 0.5, 0.5) } else { light };
-    let base = Mat4::from_translation(f.position) * Mat4::from_rotation_y(-f.yaw);
+    // Swimming tips the body forward about its middle, level with the water.
+    let lean = -f.swim * (1.25 - f.pitch.clamp(-0.6, 0.6) * 0.8);
+    let middle = Vec3::new(0.0, 0.9, 0.0);
+    let base = Mat4::from_translation(f.position + middle)
+        * Mat4::from_rotation_y(-f.yaw)
+        * Mat4::from_rotation_z(lean)
+        * Mat4::from_translation(-middle);
     let mut b = Builder { out, light, cell: 0.08 };
 
-    let step = f.stride.sin() * 0.65 * f.gait;
+    // Legs flutter in the water, walk out of it.
+    let kick = (f.stroke * 2.0).sin() * 0.45 * f.swim;
+    let step = f.stride.sin() * 0.65 * f.gait * (1.0 - f.swim) + kick;
     let hover = if f.flying { 0.12 } else { 0.0 };
     for (z, angle) in [(0.13, step - hover), (-0.13, -step - hover * 1.6)] {
         b.leg(base, [0.0, 0.72, z], angle, [0.22, 0.72, 0.23], TROUSERS, BOOTS);
@@ -291,10 +302,14 @@ pub fn player(out: &mut Vec<FxVertex>, f: &Figure, light: Vec3) {
     let strike = if f.swing < 1.0 { (f.swing * std::f32::consts::PI).sin() * 1.15 } else { 0.0 };
     for side in [-1.0, 1.0] {
         let right = side > 0.0;
-        let angle = -side * step * 0.8 + if right { strike + if f.held.is_some() { 0.3 } else { 0.0 } } else { 0.0 };
+        let walking = -side * step * 0.8 + if right { strike + if f.held.is_some() { 0.3 } else { 0.0 } } else { 0.0 };
+        // In the water both arms reach past the head and sweep down and out.
+        let sweep = (1.0 - f.stroke.cos()) * 0.5;
+        let angle = walking * (1.0 - f.swim) + (2.9 - sweep * 1.9) * f.swim;
+        let spread = 0.04 + breathe + sweep * 0.9 * f.swim;
         let shoulder = base
             * Mat4::from_translation(Vec3::new(0.0, 1.34, side * 0.35))
-            * Mat4::from_rotation_x(-side * (0.04 + breathe))
+            * Mat4::from_rotation_x(-side * spread)
             * Mat4::from_rotation_z(angle);
         b.plain(shoulder, [0.0, -0.17, 0.0], [0.19, 0.42, 0.19], SHIRT);
         b.plain(shoulder, [0.0, -0.38, 0.0], [0.205, 0.06, 0.205], CUFF);
@@ -305,7 +320,9 @@ pub fn player(out: &mut Vec<FxVertex>, f: &Figure, light: Vec3) {
         }
     }
 
-    let head = base * Mat4::from_translation(Vec3::new(0.0, 1.4, 0.0)) * Mat4::from_rotation_z(f.pitch * 0.8);
+    // The head stays up to see where it is going.
+    let head =
+        base * Mat4::from_translation(Vec3::new(0.0, 1.4, 0.0)) * Mat4::from_rotation_z(f.pitch * 0.8 - lean * 0.85);
     b.part(head, [0.0, 0.22, 0.0], [0.42, 0.42, 0.42], |p| {
         // Hair over the top, back and sides of the head.
         let hair = p.y > 0.11 || p.x < -0.06 && p.y > -0.1 || p.x < -0.19;

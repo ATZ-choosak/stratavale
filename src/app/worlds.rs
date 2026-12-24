@@ -3,9 +3,10 @@
 use super::*;
 
 impl App {
-    pub(super) fn open_world(&mut self, seed: u64) {
+    pub(super) fn open_world(&mut self, seed: u64, terrain: u32) {
+        self.terrain = terrain;
         self.seed = seed;
-        self.world = World::new(seed, self.settings.distance);
+        self.world = World::with_terrain(seed, self.settings.distance, terrain);
         self.spawn = spawn_point(&self.world);
         self.debris.clear();
         if let Some(graphics) = &mut self.graphics {
@@ -28,6 +29,13 @@ impl App {
         meta.flying = player.flying;
         meta.health = session.vitals.health;
         meta.air = session.vitals.air;
+        meta.food = session.vitals.food;
+        meta.day = self.environment.day;
+        meta.terrain = self.terrain;
+        meta.heat = session.heat;
+        meta.goals = session.progress.goals;
+        meta.earned = session.progress.earned;
+        meta.pinned = session.progress.pinned;
         meta.selected = session.inventory.selected;
         meta.slots = session.inventory.slots.iter().enumerate().filter_map(|(i, s)| s.map(|s| (i, s))).collect();
         let edits: Vec<_> = self.world.edits().collect();
@@ -45,7 +53,7 @@ impl App {
                 return;
             }
         };
-        self.open_world(meta.seed);
+        self.open_world(meta.seed, meta.terrain);
         self.world.load_edits(&edits);
 
         let mut session = Session::new(meta.mode, meta.position.unwrap_or(self.spawn));
@@ -62,14 +70,23 @@ impl App {
             session.inventory.selected = meta.selected;
             session.vitals.health = meta.health;
             session.vitals.air = meta.air;
+            session.vitals.food = meta.food;
         }
         if session.vitals.dead() {
             session.respawn(self.spawn);
         }
+        session.heat = meta.heat;
+        session.progress.goals = meta.goals;
+        session.progress.earned = meta.earned;
+        session.progress.pinned = meta.pinned;
+        self.previous = session.player.position;
+        self.owed = 0.0;
         session.fluids.restore(edits);
 
         self.session = session;
         self.environment = Environment::new(meta.time, meta.weather);
+        self.environment.day = meta.day;
+        self.flurry = 0.0;
         self.current = Some(dir);
         self.world_name = meta.name;
         self.message.clear();

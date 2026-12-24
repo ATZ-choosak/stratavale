@@ -140,6 +140,8 @@ pub struct Downpour {
     pub storm: f32,
     /// Extra flakes for a snowfall, 0..1.
     pub snow: f32,
+    /// How thickly it snows where it always does, whatever the weather.
+    pub flurry: f32,
 }
 
 /// Streaks of rain or flakes of snow around the viewer. `column` gives the
@@ -152,7 +154,7 @@ pub fn precipitation(
     light: Vec3,
     column: impl Fn(i32, i32) -> (f32, Fall),
 ) {
-    if pour.strength <= 0.01 {
+    if pour.strength <= 0.01 && pour.flurry <= 0.0 {
         return;
     }
     const REACH: i32 = 11;
@@ -168,7 +170,8 @@ pub fn precipitation(
                 let h = noise::hash(77, x, drop, z);
                 let r = |shift: u32| ((h >> shift) % 1000) as f32 / 1000.0;
                 // Fade the weather in by adding more drops.
-                if r(30) > pour.strength {
+                let strength = if fall == Fall::Snow { pour.strength.max(pour.flurry) } else { pour.strength };
+                if r(30) > strength {
                     continue;
                 }
                 let speed = if fall == Fall::Rain { 16.0 + 8.0 * pour.storm } else { 2.2 };
@@ -237,6 +240,11 @@ pub struct Pose {
     /// Upward speed of the player, so the arm trails a jump or fall.
     pub lift: f32,
     pub time: f32,
+    /// How much the arms are swimming, and where in the stroke.
+    pub swim: f32,
+    pub stroke: f32,
+    /// Progress through a mouthful; 0 when not eating.
+    pub eating: f32,
 }
 
 /// The value along a path of (time, value) points, easing between them.
@@ -289,11 +297,12 @@ fn textured_cube(out: &mut Vec<FxVertex>, transform: Mat4, half: f32, light: Vec
 }
 
 /// The first-person arm and whatever it holds, in camera space (-z ahead).
+/// Swimming brings the other arm into view.
 pub fn hand(out: &mut Vec<FxVertex>, pose: &Pose, light: Vec3) {
     // Offsets (x, y, z) and turns (pitch, yaw, roll) over one swing: draw
     // back, strike down and across, recover.
     let v = Vec3::new;
-    let (shift, turn) = if pose.swing >= 1.0 {
+    let (mut shift, mut turn) = if pose.swing >= 1.0 {
         (Vec3::ZERO, Vec3::ZERO)
     } else if pose.placing {
         (
@@ -312,52 +321,195 @@ pub fn hand(out: &mut Vec<FxVertex>, pose: &Pose, light: Vec3) {
             ),
         )
     };
+    // Eating brings the food up to the mouth and chews.
+    if pose.eating > 0.0 {
+        let up = (pose.eating * 5.0).min(1.0);
+        let chew = (pose.eating * 28.0).sin() * 0.025;
+        shift = shift.lerp(v(-0.4, 0.16 + chew, 0.12), up);
+        turn = turn.lerp(v(0.25, 0.5, 0.2), up);
+    }
     // Slow breathing while idle, a trail while airborne, a dip when switching.
     let breathe = (pose.time * 1.7).sin() * 0.008;
-    let trail = (-pose.lift * 0.008).clamp(-0.07, 0.07);
+    let trail = (-pose.lift * 0.008).clamp(-0.07, 0.07) * (1.0 - pose.swim);
     let lowered = (1.0 - pose.equip) * (1.0 - pose.equip);
-    let base = Mat4::from_translation(
-        v(0.5 + pose.bob.0 * 0.8, -0.44 - pose.bob.1 * 0.7 + breathe + trail - 0.5 * lowered, -0.86) + shift,
-    ) * Mat4::from_rotation_x(turn.x)
-        * Mat4::from_rotation_y(turn.y)
-        * Mat4::from_rotation_z(turn.z);
-    let arm = base * Mat4::from_rotation_y(0.34) * Mat4::from_rotation_x(0.4);
+    let rest = v(0.5 + pose.bob.0 * 0.8, -0.44 - pose.bob.1 * 0.7 + breathe + trail - 0.5 * lowered, -0.86);
 
+    // Breaststroke: both hands reach forward, sweep apart and come back under.
+    let (sin, cos) = pose.stroke.sin_cos();
+    let sweep = pose.swim * (1.0 - cos) * 0.5;
+    let reach = v(sweep * 0.22 - pose.swim * 0.08, pose.swim * (0.08 - sweep * 0.14), -pose.swim * sin * 0.24);
+    let spread = v(pose.swim * sin * 0.12, -sweep * 0.75, sweep * 0.55);
+
+    let base = Mat4::from_translation(rest + shift + reach)
+        * Mat4::from_rotation_x(turn.x + spread.x)
+        * Mat4::from_rotation_y(turn.y + spread.y)
+        * Mat4::from_rotation_z(turn.z + spread.z);
+    let arm = base * Mat4::from_rotation_y(0.34) * Mat4::from_rotation_x(0.4);
+    draw_arm(out, arm, light);
+
+    if pose.swim > 0.02 {
+        // The left arm mirrors the stroke, rising from below as it starts.
+        let hidden = (1.0 - pose.swim) * 0.6;
+        let other = Mat4::from_translation(v(-rest.x - reach.x, rest.y + reach.y - hidden, rest.z + reach.z))
+            * Mat4::from_rotation_x(spread.x)
+            * Mat4::from_rotation_y(-spread.y)
+            * Mat4::from_rotation_z(-spread.z)
+            * Mat4::from_rotation_y(-0.34)
+            * Mat4::from_rotation_x(0.4);
+        draw_arm(out, other, light);
+    }
+
+    let Some(block) = pose.held else { return };
+    grip(out, arm, light, block);
+}
+
+fn draw_arm(out: &mut Vec<FxVertex>, arm: Mat4, light: Vec3) {
     const SLEEVE: [u8; 3] = [42, 118, 120];
     const STITCH: [u8; 3] = [30, 88, 94];
     const CUFF: [u8; 3] = [232, 164, 64];
     const SKIN: [u8; 3] = [204, 150, 114];
-    let mut part = |at: Mat4, size: [f32; 3], color: [u8; 3]| {
+    let mut part = |y: f32, z: f32, size: [f32; 3], color: [u8; 3]| {
+        let at = arm * Mat4::from_translation(Vec3::new(0.0, y, z));
         cuboid(out, at, Vec3::from(size) * 0.5, light, |_| color);
     };
-    let along = |x: f32, y: f32, z: f32| arm * Mat4::from_translation(v(x, y, z));
-
-    part(along(0.0, -0.06, 0.4), [0.168, 0.162, 0.42], SLEEVE);
-    part(along(0.0, -0.06, 0.34), [0.174, 0.168, 0.025], STITCH);
-    part(along(0.0, -0.06, 0.182), [0.182, 0.176, 0.042], CUFF);
-    part(along(0.0, -0.062, -0.005), [0.148, 0.138, 0.33], SKIN);
-
-    let Some(block) = pose.held else { return };
-    let at = along(-0.035, 0.085, -0.2) * Mat4::from_rotation_y(if block.is_flat() { -0.5 } else { 0.55 });
-    held_item(out, at, 0.1, light, block);
+    part(-0.06, 0.4, [0.168, 0.162, 0.42], SLEEVE);
+    part(-0.06, 0.34, [0.174, 0.168, 0.025], STITCH);
+    part(-0.06, 0.182, [0.182, 0.176, 0.042], CUFF);
+    part(-0.062, -0.005, [0.148, 0.138, 0.33], SKIN);
 }
 
-/// The held block or item, centred on `at`; `half` is half a block's width.
-pub fn held_item(out: &mut Vec<FxVertex>, at: Mat4, half: f32, light: Vec3, block: Block) {
-    if !block.is_flat() {
-        textured_cube(out, at, half, light, block);
+/// Seats the held thing in the fist: the end of the arm is at z = -0.17 and its
+/// top at y = 0.007, so things are sunk a little into it rather than resting
+/// above.
+fn grip(out: &mut Vec<FxVertex>, arm: Mat4, light: Vec3, block: Block) {
+    let v = Vec3::new;
+    // Upright in the world whatever the arm does.
+    let upright = |at: Vec3| arm * Mat4::from_translation(at) * Mat4::from_rotation_x(-0.4);
+    if block == Block::Torch {
+        // Held round its lower end, the stick passing through the hand.
+        let at = upright(v(-0.012, -0.05, -0.135)) * Mat4::from_rotation_z(0.12);
+        torch_model(out, at, 0.36, light);
+    } else if block.is_bucket() {
+        let at = upright(v(-0.02, -0.072, -0.17)) * Mat4::from_rotation_y(0.45);
+        bucket_model(out, at, 0.105, light, block);
+    } else if block.tool().is_some() || block == Block::Stick {
+        // Gripped near the end of the handle, the head leaning forward.
+        let at = upright(v(-0.012, -0.075, -0.14)) * Mat4::from_rotation_y(-0.75) * Mat4::from_rotation_x(-0.25);
+        for layer in [-0.008, 0.0, 0.008] {
+            flat_card(out, at * Mat4::from_translation(v(0.0, 0.0, layer)), 0.0175, 0.0, light, block);
+        }
+    } else if block.is_material() {
+        let at = upright(v(-0.012, 0.03, -0.155)) * Mat4::from_rotation_y(0.6);
+        box_at(out, at, [0.0, 0.0, 0.0], [0.085, 0.028, 0.045], light, block.appearance(0).0);
+    } else if block.is_plant() {
+        // The stem runs down into the fist.
+        let at = upright(v(-0.01, -0.035, -0.14)) * Mat4::from_rotation_y(-0.35);
+        flat_card(out, at, 0.0135, -0.5, light, block);
+    } else if block.food().is_some() {
+        // Gripped by the bone, the meat above the fist.
+        let at = upright(v(-0.015, -0.005, -0.145)) * Mat4::from_rotation_y(0.5) * Mat4::from_rotation_z(0.15);
+        meat_model(out, at, 0.082, light, block);
+    } else {
+        let at = upright(v(-0.022, 0.052, -0.16)) * Mat4::from_rotation_y(0.62);
+        textured_cube(out, at, 0.088, light, block);
+    }
+}
+
+fn box_at(out: &mut Vec<FxVertex>, at: Mat4, centre: [f32; 3], half: [f32; 3], light: Vec3, color: [u8; 3]) {
+    cuboid(out, at * Mat4::from_translation(Vec3::from(centre)), Vec3::from(half), light, |_| color);
+}
+
+/// A stick of the given length standing on `at`, with a flame that keeps its
+/// own light.
+fn torch_model(out: &mut Vec<FxVertex>, at: Mat4, length: f32, light: Vec3) {
+    let w = length * 0.075;
+    box_at(out, at, [0.0, length * 0.4, 0.0], [w, length * 0.4, w], light, [146, 104, 64]);
+    box_at(out, at, [0.0, length * 0.8, 0.0], [w * 1.25, length * 0.06, w * 1.25], light, [70, 46, 34]);
+    box_at(out, at, [0.0, length * 0.93, 0.0], [w * 1.15, length * 0.1, w * 1.15], Vec3::ONE, [255, 160, 44]);
+    box_at(out, at, [0.0, length * 1.06, 0.0], [w * 0.65, length * 0.07, w * 0.65], Vec3::ONE, [255, 232, 140]);
+}
+
+/// A pail standing on `at`: a floor, four walls, what is in it and a handle.
+fn bucket_model(out: &mut Vec<FxVertex>, at: Mat4, size: f32, light: Vec3, block: Block) {
+    const METAL: [u8; 3] = [176, 186, 200];
+    const DARK: [u8; 3] = [122, 132, 148];
+    const RIM: [u8; 3] = [218, 224, 234];
+    let (s, thin) = (size, size * 0.12);
+    box_at(out, at, [0.0, thin, 0.0], [s * 0.66, thin, s * 0.66], light, DARK);
+    // Two rows of walls, the upper one wider.
+    for (y, r) in [(s * 0.5, s * 0.72), (s * 1.15, s * 0.82)] {
+        let half = s * 0.34;
+        box_at(out, at, [r, y, 0.0], [thin, half, r], light, METAL);
+        box_at(out, at, [-r, y, 0.0], [thin, half, r], light, METAL);
+        box_at(out, at, [0.0, y, r], [r, half, thin], light, DARK);
+        box_at(out, at, [0.0, y, -r], [r, half, thin], light, DARK);
+    }
+    let r = s * 0.9;
+    for (x, z, hx, hz) in [(r, 0.0, thin, r), (-r, 0.0, thin, r), (0.0, r, r, thin), (0.0, -r, r, thin)] {
+        box_at(out, at, [x, s * 1.52, z], [hx, thin * 0.7, hz], light, RIM);
+    }
+    let inside = match block {
+        Block::WaterBucket => Some(([64, 140, 230], light)),
+        Block::LavaBucket => Some(([250, 122, 28], Vec3::ONE)),
+        _ => None,
+    };
+    if let Some((color, light)) = inside {
+        box_at(out, at, [0.0, s * 1.3, 0.0], [s * 0.76, thin * 0.5, s * 0.76], light, color);
+    }
+    for side in [-1.0, 1.0] {
+        box_at(out, at, [side * r, s * 1.85, 0.0], [thin * 0.5, s * 0.34, thin * 0.5], light, DARK);
+    }
+    box_at(out, at, [0.0, s * 2.18, 0.0], [r, thin * 0.5, thin * 0.5], light, DARK);
+}
+
+/// A joint on the bone, standing on the bottom of the bone, or a fish centred
+/// on `at`.
+fn meat_model(out: &mut Vec<FxVertex>, at: Mat4, size: f32, light: Vec3, block: Block) {
+    let s = size;
+    let color = block.appearance(0).0;
+    if block == Block::RawFish {
+        box_at(out, at, [0.0, 0.0, 0.0], [s * 1.1, s * 0.45, s * 0.28], light, color);
+        box_at(out, at, [s * 1.35, 0.0, 0.0], [s * 0.3, s * 0.55, s * 0.08], light, [236, 190, 170]);
+        box_at(out, at, [-s * 0.75, s * 0.12, s * 0.29], [s * 0.1, s * 0.1, 0.004], light, [30, 24, 30]);
         return;
     }
+    let bone = [250, 244, 228];
+    box_at(out, at, [0.0, s * 0.1, 0.0], [s * 0.15, s * 0.6, s * 0.15], light, bone);
+    box_at(out, at, [0.0, s * 1.3, 0.0], [s * 0.72, s * 0.65, s * 0.55], light, color);
+    box_at(out, at, [0.0, s * 1.55, 0.0], [s * 0.75, s * 0.1, s * 0.58], light, [244, 214, 200]);
+    box_at(out, at, [0.0, s * 2.12, 0.0], [s * 0.15, s * 0.2, s * 0.15], light, bone);
+    box_at(out, at, [0.0, s * 2.4, 0.0], [s * 0.27, s * 0.13, s * 0.2], light, bone);
+}
+
+/// A flat picture standing on `at`, its pixels `cell` wide; `from` is how far
+/// below the origin its bottom edge sits, in halves of its width.
+fn flat_card(out: &mut Vec<FxVertex>, at: Mat4, cell: f32, from: f32, light: Vec3, block: Block) {
     let n = texture::PLANT_CELLS;
-    let cell = half * 2.6 / n as f32;
+    let half = cell * n as f32 / 2.0;
     for py in 0..n {
         for px in 0..n {
             let Some(color) = texture::flat(block, px, py) else { continue };
-            let (x, y) = (px as f32 * cell - half * 1.3, py as f32 * cell - half * 0.5);
+            let (x, y) = (px as f32 * cell - half, py as f32 * cell + half * from * 0.3);
             let corners = [(x, y), (x + cell, y), (x + cell, y + cell), (x, y + cell)];
             let corners = corners.map(|(x, y)| at.transform_point3(Vec3::new(x, y, 0.0)));
             quad(out, corners, tint(color, light, 255), 0.0, 0.0);
         }
+    }
+}
+
+/// A block or item on its own, centred on `at`; `half` is half a block's width.
+pub fn held_item(out: &mut Vec<FxVertex>, at: Mat4, half: f32, light: Vec3, block: Block) {
+    let lowered = |by: f32| at * Mat4::from_translation(Vec3::new(0.0, -by, 0.0));
+    if block == Block::Torch {
+        torch_model(out, lowered(half * 1.2), half * 2.6, light);
+    } else if block.is_bucket() {
+        bucket_model(out, lowered(half), half * 0.9, light, block);
+    } else if block.food().is_some() {
+        meat_model(out, lowered(if block == Block::RawFish { 0.0 } else { half }), half * 0.8, light, block);
+    } else if block.is_plant() || block.tool().is_some() || block.is_material() {
+        flat_card(out, at, half * 2.6 / texture::PLANT_CELLS as f32, -1.3, light, block);
+    } else {
+        textured_cube(out, at, half, light, block);
     }
 }
 
@@ -389,7 +541,7 @@ mod tests {
 
     #[test]
     fn rain_stops_at_roofs_and_skips_dry_land() {
-        const POUR: Downpour = Downpour { strength: 1.0, storm: 0.0, snow: 0.0 };
+        const POUR: Downpour = Downpour { strength: 1.0, storm: 0.0, snow: 0.0, flurry: 0.0 };
         let mut out = Vec::new();
         let eye = Vec3::new(0.0, 60.0, 0.0);
         precipitation(&mut out, eye, 1.0, POUR, Vec3::ONE, |_, _| (200.0, Fall::Rain));

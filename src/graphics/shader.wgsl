@@ -18,8 +18,13 @@ struct Globals {
     horizon: vec4<f32>,
     // x = fog start, y = fog end, zw = screen size
     fog: vec4<f32>,
-    // x = snow lying on the ground, y = wind strength
+    // x = snow lying on the ground, y = wind strength, z = shadow filter
+    // radius in texels, w = shadow samples
     weather: vec4<f32>,
+    // xyz = torch in the hand, w = on
+    torch: vec4<f32>,
+    // x = moon phase: 0 new, 0.5 full
+    moon: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -98,14 +103,17 @@ fn shadow_at(world: vec3<f32>, normal: vec3<f32>) -> f32 {
         return 1.0;
     }
     let texel = 1.0 / vec2<f32>(textureDimensions(shadow_map));
+    // Samples spread over a disc on a golden-angle spiral, which gives a soft,
+    // even edge. Each one is already blended between four texels.
+    let taps = i32(globals.weather.w);
     var lit = 0.0;
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            let at = uv + vec2<f32>(f32(x), f32(y)) * texel;
-            lit += textureSampleCompareLevel(shadow_map, shadow_sampler, at, clip.z);
-        }
+    for (var i = 0; i < taps; i++) {
+        let angle = f32(i) * 2.399963;
+        let radius = sqrt((f32(i) + 0.5) / f32(taps)) * globals.weather.z;
+        let at = uv + vec2<f32>(cos(angle), sin(angle)) * radius * texel;
+        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, at, clip.z);
     }
-    return lit / 9.0;
+    return lit / f32(taps);
 }
 
 // ---------------------------------------------------------------- terrain
@@ -194,13 +202,18 @@ fn plant_texel(material: u32, world: vec3<f32>) -> u32 {
     return select(0u, 2u, stem || leaves);
 }
 
+// Plants and grass tufts, drawn as crossed cards.
+fn is_card(material: u32) -> bool {
+    return material == 7u || material == 8u;
+}
+
 // Holes in leaves and the empty parts of plant cards.
 fn is_hole(input: VertexOut) -> bool {
     if input.material == 6u {
         let inside = input.world - face_normal(input.face) * 0.01;
         return hash3(floor(inside * 8.0) + vec3<f32>(11.0)) < 0.34;
     }
-    if input.material >= 7u {
+    if is_card(input.material) {
         return plant_texel(input.material, input.world) == 0u;
     }
     return false;
@@ -259,7 +272,41 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             base = vec3<f32>(116.0, 114.0, 118.0) / 255.0;
         }
     }
-    if input.material >= 7u {
+    // Where this point is on its face: across and up, 0 to 1.
+    let across = fract(select(inside.x, inside.z, input.face < 2u));
+    let up = fract(inside.y);
+    if input.material == 9u {
+        // Boards with dark seams and staggered joints.
+        let row = floor(inside.y * 4.0 + select(0.0, inside.z * 4.0, input.face == 2u || input.face == 3u));
+        let joint = fract(across + hash3(vec3<f32>(row, 3.0, 7.0)));
+        if fract(up * 4.0) < 0.14 && input.face != 2u && input.face != 3u || joint < 0.06 {
+            base *= 0.68;
+        }
+    }
+    if input.material == 10u {
+        // A framed top marked into squares, legs and a shelf on the sides.
+        let edge = across < 0.13 || across > 0.87;
+        if input.face == 2u {
+            let z = fract(inside.z);
+            if edge || z < 0.13 || z > 0.87 || abs(across - 0.5) < 0.04 || abs(z - 0.5) < 0.04 {
+                base *= 0.62;
+            }
+        } else if edge || up > 0.8 {
+            base *= 1.2;
+        } else if up < 0.55 {
+            base *= 0.6;
+        }
+    }
+    var fire = false;
+    if input.material == 11u && input.face != 2u && input.face != 3u {
+        if abs(across - 0.5) < 0.28 && up > 0.12 && up < 0.5 {
+            fire = up < 0.26;
+            base = select(vec3<f32>(0.09, 0.07, 0.07), vec3<f32>(0.98, 0.52, 0.12), fire);
+        } else if up > 0.68 && up < 0.76 {
+            base *= 0.6;
+        }
+    }
+    if is_card(input.material) {
         let part = plant_texel(input.material, input.world);
         if part == 2u {
             base = vec3<f32>(62.0, 132.0, 70.0) / 255.0;
@@ -271,7 +318,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         }
     }
     // Snow settles on whatever faces the open sky.
-    if globals.weather.x > 0.0 && input.face == 2u && input.sky_light > 0.9 && input.material != 2u && input.material < 7u {
+    if globals.weather.x > 0.0 && input.face == 2u && input.sky_light > 0.9 && input.material != 2u && !is_card(input.material) {
         if hash3(floor(texel) + vec3<f32>(57.0)) < globals.weather.x * 1.25 - 0.12 {
             base = vec3<f32>(232.0, 240.0, 248.0) / 255.0;
         }
@@ -295,6 +342,12 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         light += globals.light_color.rgb * facing * open * shadow_at(input.world, normal);
     }
     light += vec3<f32>(1.25, 0.62, 0.26) * pow(input.glow, 2.0) * sides[input.face];
+    if globals.torch.w > 0.5 {
+        let away = distance(input.world, globals.torch.xyz);
+        let reach = clamp(1.0 - away / 14.0, 0.0, 1.0);
+        let flicker = 0.93 + 0.07 * sin(globals.camera.w * 11.0) * sin(globals.camera.w * 6.3);
+        light += vec3<f32>(1.25, 0.66, 0.28) * reach * reach * flicker * sides[input.face];
+    }
     if globals.ambient.a > 0.5 {
         let lamp = clamp(1.0 - distance(input.world, globals.camera.xyz) / 30.0, 0.0, 1.0);
         light += vec3<f32>(0.8, 0.76, 0.68) * lamp * lamp * sides[input.face];
@@ -400,6 +453,32 @@ fn vs_screen(@builtin(vertex_index) index: u32) -> ScreenOut {
     return ScreenOut(vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0), uv);
 }
 
+// The moon as a lit ball, so its shape follows the phase.
+fn moon_light(dir: vec3<f32>, toward: vec3<f32>) -> vec3<f32> {
+    let radius = 0.042;
+    let right = normalize(cross(toward, vec3<f32>(0.0, 0.0, 1.0)));
+    let up = cross(right, toward);
+    let p = vec2<f32>(dot(dir, right), dot(dir, up)) / radius;
+    let r2 = dot(p, p);
+    if dot(dir, toward) < 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let angle = globals.moon.x * 6.283185;
+    let full = 0.5 - 0.5 * cos(angle);
+    // A soft glow round it, stronger when more is lit.
+    var color = vec3<f32>(0.035, 0.045, 0.07) * full * exp(-max(r2 - 1.0, 0.0) * 0.35);
+    if r2 < 1.0 {
+        let normal = vec3<f32>(p, sqrt(1.0 - r2));
+        let sunlight = vec3<f32>(sin(angle), 0.0, -cos(angle));
+        let lit = smoothstep(-0.06, 0.08, dot(normal, sunlight));
+        let seas = 0.78 + 0.3 * value_noise(p * 3.2 + vec2<f32>(7.0, 3.0));
+        let rim = smoothstep(1.0, 0.86, r2);
+        // The dark part is only just there.
+        color += mix(vec3<f32>(0.012, 0.016, 0.028), vec3<f32>(0.82, 0.86, 0.95) * seas, lit) * rim;
+    }
+    return color;
+}
+
 @fragment
 fn fs_sky(input: ScreenOut) -> @location(0) vec4<f32> {
     let far = world_behind(input.uv, 1.0);
@@ -412,12 +491,10 @@ fn fs_sky(input: ScreenOut) -> @location(0) vec4<f32> {
 
     let sun = globals.sun_dir.xyz;
     let to_sun = dot(dir, sun);
-    // Round sun with a soft rim, crescent moon opposite.
+    // Round sun with a soft rim and a halo; the moon opposite.
     color += vec3<f32>(9.0, 6.5, 3.0) * smoothstep(0.99915, 0.99945, to_sun) * clear;
-    let side = normalize(cross(sun, vec3<f32>(0.0, 0.0, 1.0)));
-    let moon = smoothstep(0.99935, 0.99955, -to_sun);
-    let bite = smoothstep(0.99925, 0.99945, dot(dir, normalize(-sun + side * 0.028)));
-    color += vec3<f32>(0.55, 0.62, 0.75) * moon * (1.0 - bite) * clear;
+    color += vec3<f32>(0.9, 0.6, 0.3) * pow(max(to_sun, 0.0), 600.0) * clear;
+    color += moon_light(dir, -sun) * clear;
 
     let night = (1.0 - globals.sun_dir.w) * clear;
     if night > 0.01 && dir.y > 0.0 {
@@ -446,22 +523,60 @@ fn fs_sky(input: ScreenOut) -> @location(0) vec4<f32> {
 
 @group(0) @binding(0) var post_texture: texture_2d<f32>;
 @group(0) @binding(1) var post_sampler: sampler;
-@group(0) @binding(2) var<uniform> post: vec4<f32>; // x = seconds, y = underwater
+struct Post {
+    // x = seconds, y = underwater, z = heat
+    state: vec4<f32>,
+    // xy = the sun on screen, z = flare strength, w = width / height
+    sun: vec4<f32>,
+};
+
+@group(0) @binding(2) var<uniform> post: Post;
+
+// Light scattered inside the lens: a bright halo round the sun, a streak, and
+// faint rings strung out through the middle of the picture.
+fn flare(uv: vec2<f32>) -> vec3<f32> {
+    let shape = vec2<f32>(post.sun.w, 1.0);
+    let from_sun = (uv - post.sun.xy) * shape;
+    var color = vec3<f32>(1.0, 0.72, 0.4) * (0.32 * exp(-length(from_sun) * 6.0));
+    color += vec3<f32>(1.0, 0.82, 0.55) * 0.22 * exp(-abs(from_sun.y) * 90.0) * exp(-abs(from_sun.x) * 3.0);
+    let axis = vec2<f32>(0.5) - post.sun.xy;
+    // (place along the axis, size, colour)
+    var places = array<f32, 5>(0.55, 0.95, 1.35, 1.7, 2.05);
+    var sizes = array<f32, 5>(0.035, 0.018, 0.075, 0.028, 0.12);
+    var tints = array<vec3<f32>, 5>(
+        vec3<f32>(0.3, 0.8, 0.5), vec3<f32>(0.9, 0.6, 0.3), vec3<f32>(0.3, 0.45, 0.9),
+        vec3<f32>(0.8, 0.4, 0.8), vec3<f32>(0.3, 0.7, 0.8),
+    );
+    for (var i = 0; i < 5; i++) {
+        let d = length((uv - post.sun.xy - axis * places[i]) * shape) / sizes[i];
+        let ring = smoothstep(1.0, 0.82, d) * (0.45 + 0.55 * smoothstep(0.35, 0.95, d));
+        color += tints[i] * ring * 0.07;
+    }
+    return color * post.sun.z;
+}
 
 @fragment
 fn fs_post(input: ScreenOut) -> @location(0) vec4<f32> {
     var uv = input.uv;
-    if post.y > 0.5 {
-        uv += vec2<f32>(sin(uv.y * 24.0 + post.x * 2.2), cos(uv.x * 20.0 + post.x * 1.8)) * 0.003;
+    if post.state.y > 0.5 {
+        uv += vec2<f32>(sin(uv.y * 24.0 + post.state.x * 2.2), cos(uv.x * 20.0 + post.state.x * 1.8)) * 0.003;
+    }
+    // Hot air wobbles, more toward the ground.
+    if post.state.z > 0.0 {
+        let low = smoothstep(0.3, 1.0, uv.y);
+        uv.x += sin(uv.y * 90.0 - post.state.x * 7.0) * 0.0028 * post.state.z * low;
     }
     var color = textureSample(post_texture, post_sampler, uv).rgb;
-    if post.y > 0.5 {
+    if post.state.y > 0.5 {
         color = color * vec3<f32>(0.55, 0.82, 1.05) + vec3<f32>(0.0, 0.01, 0.025);
     }
     // Leave normal colours alone and roll off only the very bright.
     let knee = vec3<f32>(0.8);
     let rolled = knee + 0.2 * (1.0 - exp(-(color - knee) / 0.2));
     color = select(color, rolled, color > knee);
+    if post.sun.z > 0.0 {
+        color += flare(input.uv);
+    }
     let edge = distance(input.uv, vec2<f32>(0.5));
     color *= 1.0 - 0.18 * smoothstep(0.45, 0.75, edge);
     return vec4<f32>(color, 1.0);

@@ -1,0 +1,240 @@
+//! Recipes, and turning what is carried into something else.
+
+use glam::IVec3;
+
+use super::{Inventory, Terrain};
+use crate::world::block::Block;
+
+/// How far a workbench, furnace or anvil can be and still be used.
+const NEAR: i32 = 4;
+/// Things smelted by one lump of coal.
+pub const HEAT_PER_COAL: u32 = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Station {
+    Hand,
+    Workbench,
+    Furnace,
+    Anvil,
+}
+
+impl Station {
+    pub fn name(self) -> &'static str {
+        match self {
+            Station::Hand => "By hand",
+            Station::Workbench => "Workbench",
+            Station::Furnace => "Furnace",
+            Station::Anvil => "Anvil",
+        }
+    }
+
+    fn block(self) -> Option<Block> {
+        match self {
+            Station::Hand => None,
+            Station::Workbench => Some(Block::Workbench),
+            Station::Furnace => Some(Block::Furnace),
+            Station::Anvil => Some(Block::Anvil),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Category {
+    #[default]
+    Basics,
+    Tools,
+    Stations,
+}
+
+impl Category {
+    pub const ALL: [Category; 3] = [Category::Basics, Category::Tools, Category::Stations];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Category::Basics => "Basics",
+            Category::Tools => "Tools",
+            Category::Stations => "Stations",
+        }
+    }
+}
+
+pub struct Recipe {
+    pub out: Block,
+    pub count: u32,
+    pub needs: &'static [(Block, u32)],
+    pub station: Station,
+    pub category: Category,
+}
+
+const fn recipe(
+    out: Block,
+    count: u32,
+    needs: &'static [(Block, u32)],
+    station: Station,
+    category: Category,
+) -> Recipe {
+    Recipe { out, count, needs, station, category }
+}
+
+pub const RECIPES: [Recipe; 14] = {
+    use Block::*;
+    use Category::*;
+    use Station as S;
+    [
+        recipe(Planks, 4, &[(Wood, 1)], S::Hand, Basics),
+        recipe(Stick, 4, &[(Planks, 2)], S::Hand, Basics),
+        recipe(Torch, 4, &[(CoalOre, 1), (Stick, 1)], S::Hand, Basics),
+        recipe(CopperIngot, 1, &[(CopperOre, 1)], S::Furnace, Basics),
+        recipe(IronIngot, 1, &[(IronOre, 1)], S::Furnace, Basics),
+        recipe(WoodPick, 1, &[(Planks, 3), (Stick, 2)], S::Workbench, Tools),
+        recipe(StonePick, 1, &[(Stone, 3), (Stick, 2)], S::Workbench, Tools),
+        recipe(CopperPick, 1, &[(CopperIngot, 3), (Stick, 2)], S::Workbench, Tools),
+        recipe(IronPick, 1, &[(IronIngot, 3), (Stick, 2)], S::Anvil, Tools),
+        recipe(StoneAxe, 1, &[(Stone, 3), (Stick, 2)], S::Workbench, Tools),
+        recipe(IronAxe, 1, &[(IronIngot, 3), (Stick, 2)], S::Anvil, Tools),
+        recipe(Workbench, 1, &[(Planks, 4)], S::Hand, Stations),
+        recipe(Furnace, 1, &[(Stone, 8)], S::Workbench, Stations),
+        recipe(Anvil, 1, &[(IronIngot, 6)], S::Workbench, Stations),
+    ]
+};
+
+/// The recipe that makes `block`.
+pub fn recipe_for(block: Block) -> Option<usize> {
+    RECIPES.iter().position(|r| r.out == block)
+}
+
+/// Where to go looking for an ingredient.
+pub fn where_found(block: Block) -> &'static str {
+    match block {
+        Block::Wood => "Chop down trees",
+        Block::Stone => "Dig with any pick",
+        Block::CoalOre => "Caves and cliffs. Needs a pick",
+        Block::CopperOre => "Shallow caves. Needs a stone pick",
+        Block::IronOre => "Deeper caves. Needs a copper pick",
+        _ => "Craft it",
+    }
+}
+
+/// Which stations are within reach of someone at `p`.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Stations([bool; 3]);
+
+impl Stations {
+    pub fn around(terrain: &impl Terrain, p: IVec3) -> Self {
+        let mut found = [false; 3];
+        for y in -3..=3 {
+            for z in -NEAR..=NEAR {
+                for x in -NEAR..=NEAR {
+                    match terrain.block(p + IVec3::new(x, y, z)) {
+                        Block::Workbench => found[0] = true,
+                        Block::Furnace => found[1] = true,
+                        Block::Anvil => found[2] = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Self(found)
+    }
+
+    pub fn has(self, station: Station) -> bool {
+        station.block().is_none_or(|block| {
+            let i = [Block::Workbench, Block::Furnace, Block::Anvil].iter().position(|&b| b == block);
+            i.is_some_and(|i| self.0[i])
+        })
+    }
+}
+
+impl Recipe {
+    pub fn smelts(&self) -> bool {
+        self.station == Station::Furnace
+    }
+
+    /// Whether everything needed is carried; the station is checked apart.
+    pub fn affordable(&self, inventory: &Inventory, heat: u32) -> bool {
+        let fuel = !self.smelts() || heat > 0 || inventory.count(Block::CoalOre) > 0;
+        fuel && self.needs.iter().all(|&(block, n)| inventory.count(block) >= n)
+    }
+
+    /// Uses up the ingredients and adds the result. Changes nothing and says
+    /// no if something is missing or there is no room.
+    pub fn make(&self, inventory: &mut Inventory, heat: &mut u32) -> bool {
+        if !self.affordable(inventory, *heat) {
+            return false;
+        }
+        let mut after = inventory.clone();
+        let mut left = *heat;
+        for &(block, n) in self.needs {
+            after.remove(block, n);
+        }
+        if self.smelts() {
+            if left == 0 {
+                after.remove(Block::CoalOre, 1);
+                left = HEAT_PER_COAL;
+            }
+            left -= 1;
+        }
+        if !(0..self.count).all(|_| after.add(self.out)) {
+            return false;
+        }
+        *inventory = after;
+        *heat = left;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::{Mode, Stack};
+
+    #[test]
+    fn crafting_uses_ingredients_and_coal_heats_eight_smelts() {
+        let mut inventory = Inventory::new(Mode::Survival);
+        let mut heat = 0;
+        let planks = &RECIPES[recipe_for(Block::Planks).unwrap()];
+        assert!(!planks.make(&mut inventory, &mut heat));
+        inventory.add(Block::Wood);
+        assert!(planks.make(&mut inventory, &mut heat));
+        assert_eq!((inventory.count(Block::Wood), inventory.count(Block::Planks)), (0, 4));
+
+        inventory.slots[0] = Some(Stack { block: Block::CopperOre, count: 9 });
+        inventory.slots[1] = Some(Stack { block: Block::CoalOre, count: 2 });
+        let ingot = &RECIPES[recipe_for(Block::CopperIngot).unwrap()];
+        assert!((0..9).all(|_| ingot.make(&mut inventory, &mut heat)));
+        assert_eq!((inventory.count(Block::CoalOre), heat), (0, 7));
+        assert!(!ingot.make(&mut inventory, &mut heat), "the ore ran out");
+    }
+
+    /// Every ingredient can be had: found in the world or made from what can.
+    #[test]
+    fn everything_can_be_reached_from_bare_hands() {
+        let mut have = vec![Block::Wood];
+        let mut stations = vec![Station::Hand];
+        let mut pick = 0;
+        for _ in 0..RECIPES.len() {
+            for found in [Block::Stone, Block::CoalOre, Block::CopperOre, Block::IronOre] {
+                if found.required_pick() <= pick && !have.contains(&found) {
+                    have.push(found);
+                }
+            }
+            for r in &RECIPES {
+                if stations.contains(&r.station) && r.needs.iter().all(|(b, _)| have.contains(b)) {
+                    have.push(r.out);
+                    if let Some((crate::world::block::Tool::Pick, tier)) = r.out.tool() {
+                        pick = pick.max(tier);
+                    }
+                    for s in [Station::Workbench, Station::Furnace, Station::Anvil] {
+                        if s.block() == Some(r.out) {
+                            stations.push(s);
+                        }
+                    }
+                }
+            }
+        }
+        for r in &RECIPES {
+            assert!(have.contains(&r.out), "cannot reach {:?}", r.out);
+        }
+        assert_eq!(pick, 4);
+    }
+}

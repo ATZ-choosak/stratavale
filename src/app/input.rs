@@ -12,6 +12,10 @@ impl App {
             graphics.config.present_mode = present_mode(self.settings.vsync);
             graphics.configure();
         }
+        self.save_settings();
+    }
+
+    fn save_settings(&mut self) {
         if let Err(e) = self.store.write_settings(&self.settings) {
             self.message = format!("Could not save settings: {e}");
         }
@@ -22,7 +26,9 @@ impl App {
             Screen::Worlds => self.set_screen(Screen::Title),
             Screen::Create => self.set_screen(Screen::Worlds),
             Screen::Settings => self.set_screen(self.settings_return),
-            Screen::Paused | Screen::Inventory => self.set_screen(Screen::Playing),
+            Screen::Controls => self.set_screen(Screen::Settings),
+            Screen::Paused | Screen::Inventory | Screen::Crafting => self.set_screen(Screen::Playing),
+            Screen::Achievements => self.set_screen(Screen::Paused),
             Screen::Playing => self.set_screen(Screen::Paused),
             Screen::Title | Screen::Dead => {}
         }
@@ -107,25 +113,74 @@ impl App {
                 self.set_screen(Screen::Playing);
             }
             Action::Adjust(setting, step) => self.adjust(setting, step),
-            Action::Slot(index) => self.click_slot(index),
-            Action::Take(block) => {
-                let inventory = &mut self.session.inventory;
-                inventory.slots[inventory.selected] = Some(Stack { block, count: 1 });
+            Action::Controls => self.set_screen(Screen::Controls),
+            Action::Rebind(bind) => self.rebinding = Some(bind),
+            Action::ResetKeys => {
+                self.settings.keys = Default::default();
+                self.rebinding = None;
+                self.save_settings();
             }
+            // Dragged, not clicked: see `grab` and `release`.
+            Action::Slot(_) | Action::Take(_) => {}
+            Action::OpenCrafting => self.open_crafting(),
+            Action::CraftTab(category) => {
+                self.craft.category = category;
+                if let Some(first) = RECIPES.iter().position(|r| r.category == category) {
+                    self.craft.selected = first;
+                }
+            }
+            Action::Recipe(index) => self.craft.selected = index,
+            Action::CraftReady => self.craft.ready_only = !self.craft.ready_only,
+            Action::Craft => {
+                self.command(Deed::Craft(self.craft.selected));
+            }
+            Action::Pin => {
+                let out = RECIPES.get(self.craft.selected).map(|r| r.out);
+                let next = out.filter(|_| self.session.progress.pinned != out);
+                self.command(Deed::Pin(next));
+            }
+            Action::Achievements => self.set_screen(Screen::Achievements),
         }
     }
 
-    pub(super) fn click_slot(&mut self, index: usize) {
+    /// Asks the game to do something on behalf of the player at this machine.
+    fn command(&mut self, action: Deed) -> bool {
+        self.session.apply(Command { player: self.session.id, action })
+    }
+
+    /// The button went down on something in the inventory.
+    fn grab(&mut self, action: Action) {
         let inventory = &mut self.session.inventory;
-        match self.session.mode {
-            // The creative screen only shows the hotbar row.
-            Mode::Creative => inventory.selected = index % HOTBAR,
-            Mode::Survival => match self.held_slot.take() {
-                Some(from) => inventory.slots.swap(from, index),
-                None if inventory.slots[index].is_some() => self.held_slot = Some(index),
-                None => {}
-            },
-        }
+        self.dragging = match action {
+            Action::Take(block) => Some(Drag::New(block)),
+            Action::Slot(index) => {
+                // Pressing a hotbar slot also holds it.
+                if self.session.mode == Mode::Creative && index < HOTBAR {
+                    inventory.selected = index;
+                }
+                inventory.slots[index].map(|_| Drag::Slot(index))
+            }
+            _ => return,
+        };
+    }
+
+    /// The button came up: put down what was being dragged.
+    fn release(&mut self) {
+        let Some(drag) = self.dragging.take() else { return };
+        let Some(frame) = &self.frame else { return };
+        let target = frame.action_at(self.mouse);
+        let outside = frame.panel.is_some_and(|p| !p.contains(self.mouse));
+        let creative = self.session.mode == Mode::Creative;
+        let deed = match (drag, target) {
+            (Drag::Slot(from), Some(Action::Slot(to))) => Deed::MoveSlot(from, to),
+            (Drag::New(block), Some(Action::Slot(to))) => Deed::FillSlot(to, block),
+            // Out of the window: creative just clears, survival throws.
+            (Drag::Slot(from), _) if outside && creative => Deed::ClearSlot(from),
+            (Drag::Slot(from), _) if outside => Deed::ThrowSlot(from),
+            _ => return,
+        };
+        self.command(deed);
+        self.click();
     }
 
     /// Creative "pick block": hold whatever is being looked at.
@@ -166,6 +221,18 @@ impl App {
 
     pub(super) fn key(&mut self, code: KeyCode, pressed: bool, repeat: bool) {
         let first = pressed && !repeat;
+        if let Some(bind) = self.rebinding {
+            if first {
+                if code == KeyCode::Escape {
+                    self.rebinding = None;
+                } else if self.settings.keys.set(bind, code) {
+                    self.rebinding = None;
+                    self.save_settings();
+                }
+            }
+            return;
+        }
+        let bind = self.settings.keys.bound(code);
         if first {
             match code {
                 KeyCode::F11 => {
@@ -174,11 +241,19 @@ impl App {
                         g.window.set_fullscreen(next);
                     }
                 }
-                KeyCode::F3 => self.perspective = self.perspective.next(),
                 KeyCode::Escape => self.back(),
-                KeyCode::KeyI => match self.screen {
+                _ => {}
+            }
+            match bind {
+                Some(Bind::View) => self.perspective = self.perspective.next(),
+                Some(Bind::Inventory) => match self.screen {
                     Screen::Playing => self.set_screen(Screen::Inventory),
-                    Screen::Inventory => self.set_screen(Screen::Playing),
+                    Screen::Inventory | Screen::Crafting => self.set_screen(Screen::Playing),
+                    _ => {}
+                },
+                Some(Bind::Craft) => match self.screen {
+                    Screen::Playing | Screen::Inventory => self.open_crafting(),
+                    Screen::Crafting => self.set_screen(Screen::Playing),
                     _ => {}
                 },
                 _ => {}
@@ -192,37 +267,49 @@ impl App {
         if self.screen != Screen::Playing {
             return;
         }
-        match code {
-            KeyCode::KeyW => self.input.forward = pressed,
-            KeyCode::KeyS => self.input.back = pressed,
-            KeyCode::KeyA => self.input.left = pressed,
-            KeyCode::KeyD => self.input.right = pressed,
-            KeyCode::Space => {
+        let Some(bind) = bind else { return };
+        match bind {
+            Bind::Forward => self.input.forward = pressed,
+            Bind::Back => self.input.back = pressed,
+            Bind::Left => self.input.left = pressed,
+            Bind::Right => self.input.right = pressed,
+            Bind::Jump => {
                 self.input.jump = pressed;
                 if first {
                     let now = Instant::now();
                     let double = self.last_space.is_some_and(|t| (now - t).as_secs_f32() < DOUBLE_TAP);
                     if double {
-                        self.session.toggle_flight();
+                        self.command(Deed::ToggleFlight);
                     }
                     self.last_space = (!double).then_some(now);
                 }
             }
-            KeyCode::ShiftLeft => self.input.descend = pressed,
-            KeyCode::ControlLeft => self.input.sprint = pressed,
-            KeyCode::KeyF if first => self.session.toggle_flight(),
-            KeyCode::KeyL if first => self.headlamp = !self.headlamp,
+            Bind::Down => self.input.descend = pressed,
+            Bind::Sprint => self.input.sprint = pressed,
+            Bind::Fly if first => {
+                self.command(Deed::ToggleFlight);
+            }
+            Bind::Lamp if first => self.headlamp = !self.headlamp,
+            Bind::Drop if first => {
+                self.command(Deed::ThrowHeld);
+            }
             _ => {}
         }
     }
 
     pub(super) fn mouse_button(&mut self, button: MouseButton, pressed: bool, event_loop: &ActiveEventLoop) {
         if self.screen != Screen::Playing {
-            if pressed && button == MouseButton::Left {
-                let action = self.frame.as_ref().and_then(|f| f.action_at(self.mouse));
-                if let Some(action) = action {
-                    self.act(action, event_loop);
-                }
+            if button != MouseButton::Left {
+                return;
+            }
+            if !pressed {
+                self.release();
+                return;
+            }
+            match self.frame.as_ref().and_then(|f| f.action_at(self.mouse)) {
+                Some(action @ (Action::Slot(_) | Action::Take(_))) => self.grab(action),
+                Some(action) => self.act(action, event_loop),
+                None => {}
             }
             return;
         }
