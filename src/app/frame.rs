@@ -13,6 +13,9 @@ impl App {
             self.owed -= TICK;
             self.previous = self.session.player.position;
             self.simulate(TICK);
+            if matches!(self.screen, Screen::Playing | Screen::Crafting) {
+                self.session.work(TICK, &self.world);
+            }
         }
         if std::mem::take(&mut self.session.open_station) && self.screen == Screen::Playing {
             self.open_crafting();
@@ -40,7 +43,8 @@ impl App {
         }
         self.environment.update(dt, self.settings.day_cycle, self.seed);
         let daylight = self.environment.sky().daylight;
-        self.session.air = Air { daylight, weather: self.environment.weather, rain: self.environment.rain };
+        self.session.air =
+            Air { daylight, weather: self.environment.weather, rain: self.environment.rain, day: self.environment.day };
         self.session.update(self.input, self.buttons, dt, &mut self.world);
         for (cell, block) in self.session.broken.drain(..) {
             self.debris.burst(cell, block);

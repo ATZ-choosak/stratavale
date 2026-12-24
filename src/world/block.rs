@@ -68,12 +68,80 @@ pub enum Block {
     IronPick,
     StoneAxe,
     IronAxe,
+    // Added in 1.8: farming.
+    Farmland,
+    Glass,
+    // Each crop in three stages of growth, in the order of `Crop`.
+    RiceSprout,
+    RiceGrowing,
+    RiceRipe,
+    PotatoSprout,
+    PotatoGrowing,
+    PotatoRipe,
+    CornSprout,
+    CornGrowing,
+    CornRipe,
+    PumpkinSprout,
+    PumpkinGrowing,
+    PumpkinRipe,
+    CottonSprout,
+    CottonGrowing,
+    CottonRipe,
+    MushroomSprout,
+    MushroomGrowing,
+    MushroomRipe,
+    Rice,
+    Potato,
+    Corn,
+    Pumpkin,
+    Cotton,
+    Mushroom,
+    Hoe,
+    Coat,
+    SmokedMeat,
+    BakedPotato,
+}
+
+/// What can be grown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Crop {
+    Rice,
+    Potato,
+    Corn,
+    Pumpkin,
+    Cotton,
+    Mushroom,
+}
+
+/// Growth stages of a crop; the last is ready to harvest.
+pub const STAGES: u8 = 3;
+
+impl Crop {
+    pub const ALL: [Crop; 6] = [Crop::Rice, Crop::Potato, Crop::Corn, Crop::Pumpkin, Crop::Cotton, Crop::Mushroom];
+
+    pub fn block(self, stage: u8) -> Block {
+        let first = Block::RiceSprout as usize;
+        Block::ALL[first + self as usize * STAGES as usize + stage.min(STAGES - 1) as usize]
+    }
+
+    /// What a harvest gives, which is also what gets planted.
+    pub fn produce(self) -> Block {
+        match self {
+            Crop::Rice => Block::Rice,
+            Crop::Potato => Block::Potato,
+            Crop::Corn => Block::Corn,
+            Crop::Pumpkin => Block::Pumpkin,
+            Crop::Cotton => Block::Cotton,
+            Crop::Mushroom => Block::Mushroom,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Pick,
     Axe,
+    Hoe,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -105,12 +173,14 @@ pub const MAT_FLOWER: u8 = 8;
 pub const MAT_PLANKS: u8 = 9;
 pub const MAT_BENCH: u8 = 10;
 pub const MAT_FURNACE: u8 = 11;
+pub const MAT_SOIL: u8 = 12;
+pub const MAT_GLASS: u8 = 13;
 
 pub const GRASS_TOP: [u8; 3] = [78, 166, 112];
 
 impl Block {
     /// All blocks in numeric order, for reading saved games.
-    const ALL: [Block; 56] = {
+    const ALL: [Block; 86] = {
         use Block::*;
         [
             Air,
@@ -169,11 +239,41 @@ impl Block {
             IronPick,
             StoneAxe,
             IronAxe,
+            Farmland,
+            Glass,
+            RiceSprout,
+            RiceGrowing,
+            RiceRipe,
+            PotatoSprout,
+            PotatoGrowing,
+            PotatoRipe,
+            CornSprout,
+            CornGrowing,
+            CornRipe,
+            PumpkinSprout,
+            PumpkinGrowing,
+            PumpkinRipe,
+            CottonSprout,
+            CottonGrowing,
+            CottonRipe,
+            MushroomSprout,
+            MushroomGrowing,
+            MushroomRipe,
+            Rice,
+            Potato,
+            Corn,
+            Pumpkin,
+            Cotton,
+            Mushroom,
+            Hoe,
+            Coat,
+            SmokedMeat,
+            BakedPotato,
         ]
     };
 
     /// Every block a player can hold, in the order the inventory shows them.
-    pub const ITEMS: [Block; 43] = [
+    pub const ITEMS: [Block; 54] = [
         Block::Grass,
         Block::Dirt,
         Block::Stone,
@@ -217,6 +317,17 @@ impl Block {
         Block::IronPick,
         Block::StoneAxe,
         Block::IronAxe,
+        Block::Glass,
+        Block::Rice,
+        Block::Potato,
+        Block::Corn,
+        Block::Pumpkin,
+        Block::Cotton,
+        Block::Mushroom,
+        Block::Hoe,
+        Block::Coat,
+        Block::SmokedMeat,
+        Block::BakedPotato,
     ];
 
     pub fn from_u8(value: u8) -> Option<Block> {
@@ -265,26 +376,55 @@ impl Block {
     /// Grass tufts and flowers: walked through, drawn as crossed cards.
     pub fn is_plant(self) -> bool {
         matches!(self, Block::TallGrass | Block::RedFlower | Block::YellowFlower | Block::BlueFlower)
+            || self.crop().is_some()
+    }
+
+    /// The crop growing here and how far along it is.
+    pub fn crop(self) -> Option<(Crop, u8)> {
+        let past = (self as usize).checked_sub(Block::RiceSprout as usize)?;
+        let crop = *Crop::ALL.get(past / STAGES as usize)?;
+        Some((crop, (past % STAGES as usize) as u8))
+    }
+
+    /// The crop that grows from this, if it can be planted.
+    pub fn planting(self) -> Option<Crop> {
+        Crop::ALL.into_iter().find(|c| c.produce() == self)
+    }
+
+    /// Produce and other soft goods, carried and shown as flat pictures.
+    pub fn is_goods(self) -> bool {
+        self.planting().is_some() || matches!(self, Block::Coat | Block::BakedPotato)
+    }
+
+    /// A cut of meat or fish.
+    pub fn is_meat(self) -> bool {
+        matches!(self, Block::Porkchop | Block::Beef | Block::BearMeat | Block::RawFish | Block::SmokedMeat)
     }
 
     pub fn is_bucket(self) -> bool {
         matches!(self, Block::Bucket | Block::WaterBucket | Block::LavaBucket)
     }
 
-    /// Meat, and how much hunger it fills.
+    /// How much hunger eating this fills.
     pub fn food(self) -> Option<f32> {
         match self {
             Block::Porkchop => Some(6.0),
             Block::Beef => Some(8.0),
             Block::BearMeat => Some(7.0),
             Block::RawFish => Some(4.0),
+            Block::SmokedMeat => Some(9.0),
+            Block::BakedPotato => Some(7.0),
+            Block::Pumpkin => Some(5.0),
+            Block::Corn => Some(4.0),
+            Block::Potato => Some(3.0),
+            Block::Rice | Block::Mushroom => Some(2.0),
             _ => None,
         }
     }
 
     /// Carried and used, but never put into the world.
     pub fn is_item(self) -> bool {
-        self.is_bucket() || self.food().is_some() || self.tool().is_some() || self.is_material()
+        self.is_bucket() || self.food().is_some() || self.tool().is_some() || self.is_material() || self.is_goods()
     }
 
     /// Something only there to be made into other things.
@@ -301,6 +441,7 @@ impl Block {
             Block::IronPick => Some((Tool::Pick, 4)),
             Block::StoneAxe => Some((Tool::Axe, 2)),
             Block::IronAxe => Some((Tool::Axe, 4)),
+            Block::Hoe => Some((Tool::Hoe, 2)),
             _ => None,
         }
     }
@@ -355,7 +496,7 @@ impl Block {
 
     /// Blocks that fully hide the faces behind them and stop light.
     pub fn is_opaque(self) -> bool {
-        self.is_solid() && !self.is_leaves()
+        self.is_solid() && !self.is_leaves() && self != Block::Glass
     }
 
     pub fn is_liquid(self) -> bool {
@@ -409,6 +550,24 @@ impl Block {
             Block::Workbench => "Workbench",
             Block::Furnace => "Furnace",
             Block::Anvil => "Anvil",
+            Block::Farmland => "Farmland",
+            Block::Glass => "Glass",
+            Block::Rice => "Rice",
+            Block::Potato => "Potato",
+            Block::Corn => "Corn",
+            Block::Pumpkin => "Pumpkin",
+            Block::Cotton => "Cotton",
+            Block::Mushroom => "Mushroom",
+            Block::Hoe => "Hoe",
+            Block::Coat => "Warm coat",
+            Block::SmokedMeat => "Smoked meat",
+            Block::BakedPotato => "Baked potato",
+            Block::RiceSprout | Block::RiceGrowing | Block::RiceRipe => "Rice plant",
+            Block::PotatoSprout | Block::PotatoGrowing | Block::PotatoRipe => "Potato plant",
+            Block::CornSprout | Block::CornGrowing | Block::CornRipe => "Corn plant",
+            Block::PumpkinSprout | Block::PumpkinGrowing | Block::PumpkinRipe => "Pumpkin vine",
+            Block::CottonSprout | Block::CottonGrowing | Block::CottonRipe => "Cotton plant",
+            Block::MushroomSprout | Block::MushroomGrowing | Block::MushroomRipe => "Mushroom patch",
             Block::Stick => "Stick",
             Block::CopperIngot => "Copper ingot",
             Block::IronIngot => "Iron ingot",
@@ -431,6 +590,8 @@ impl Block {
             _ if self.needs_support() => Some(0.05),
             Block::Leaves | Block::AmberLeaves | Block::PineLeaves => Some(0.3),
             Block::Dirt | Block::Grass | Block::Sand | Block::Snow | Block::Gravel | Block::Cactus => Some(0.6),
+            Block::Farmland => Some(0.6),
+            Block::Glass => Some(0.4),
             Block::Wood | Block::Sandstone | Block::Planks | Block::Workbench => Some(1.3),
             Block::Stone => Some(1.8),
             Block::Slate => Some(2.5),
@@ -478,6 +639,31 @@ impl Block {
             Block::Workbench => ([162, 112, 68], MAT_BENCH),
             Block::Furnace => ([112, 108, 108], MAT_FURNACE),
             Block::Anvil => ([66, 68, 80], MAT_PLAIN),
+            Block::Farmland if face_y == 1 => ([108, 74, 50], MAT_SOIL),
+            Block::Farmland => (dirt, MAT_PLAIN),
+            Block::Glass => ([198, 226, 236], MAT_GLASS),
+            Block::Rice => ([236, 232, 214], MAT_PLAIN),
+            Block::Potato => ([196, 160, 104], MAT_PLAIN),
+            Block::Corn => ([246, 206, 62], MAT_PLAIN),
+            Block::Pumpkin => ([236, 130, 40], MAT_PLAIN),
+            Block::Cotton => ([240, 242, 246], MAT_PLAIN),
+            Block::Mushroom => ([196, 96, 80], MAT_PLAIN),
+            Block::Hoe => ([150, 148, 146], MAT_PLAIN),
+            Block::Coat => ([150, 92, 70], MAT_PLAIN),
+            Block::SmokedMeat => ([128, 76, 48], MAT_PLAIN),
+            Block::BakedPotato => ([226, 170, 76], MAT_PLAIN),
+            _ if self.crop().is_some() => {
+                let (crop, stage) = self.crop().unwrap_or((Crop::Rice, 0));
+                let ripe = match crop {
+                    Crop::Rice => ([226, 196, 92], MAT_BLADES),
+                    Crop::Potato => ([214, 196, 150], MAT_FLOWER),
+                    Crop::Corn => ([246, 206, 62], MAT_FLOWER),
+                    Crop::Pumpkin => ([236, 130, 40], MAT_FLOWER),
+                    Crop::Cotton => ([240, 242, 246], MAT_FLOWER),
+                    Crop::Mushroom => ([196, 96, 80], MAT_FLOWER),
+                };
+                if stage + 1 == STAGES { ripe } else { ([96, 176, 90], MAT_BLADES) }
+            }
             Block::Stick => ([150, 108, 68], MAT_PLAIN),
             Block::CopperIngot | Block::CopperPick => ([224, 132, 78], MAT_PLAIN),
             Block::IronIngot | Block::IronPick | Block::IronAxe => ([214, 220, 228], MAT_PLAIN),

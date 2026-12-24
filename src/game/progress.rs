@@ -16,6 +16,14 @@ pub enum GameEvent {
     Survived,
     /// An item went into lava.
     Burned,
+    Tilled,
+    Planted,
+    /// A ripe crop was taken in.
+    Harvested {
+        winter: bool,
+    },
+    /// Lived to see the spring after a winter.
+    WinterOver,
 }
 
 pub struct Goal {
@@ -26,7 +34,7 @@ pub struct Goal {
 }
 
 /// The tutorial, in the order it is shown.
-pub const GOALS: [Goal; 8] = [
+pub const GOALS: [Goal; 11] = [
     Goal {
         text: "Gather 4 wood",
         hint: "Hold left mouse on a tree trunk",
@@ -47,13 +55,24 @@ pub const GOALS: [Goal; 8] = [
         hint: "Hold the pick and dig",
         met: |e| matches!(e, GameEvent::Gathered(Block::Stone, 3..)),
     },
-    Goal { text: "Make torches", hint: "Coal ore and a stick", met: |e| e == GameEvent::Crafted(Block::Torch) },
+    Goal {
+        text: "Make torches",
+        hint: "Coal ore, a stick, a workbench",
+        met: |e| e == GameEvent::Crafted(Block::Torch),
+    },
     Goal { text: "Be under a roof at night", hint: "Build walls and a roof", met: |e| e == GameEvent::Sheltered },
     Goal { text: "Eat something", hint: "Hunt, then hold right mouse", met: |e| e == GameEvent::Ate },
     Goal {
         text: "Find copper ore",
         hint: "Make a stone pick, search caves",
         met: |e| matches!(e, GameEvent::Gathered(Block::CopperOre, _)),
+    },
+    Goal { text: "Till soil with a hoe", hint: "Make a hoe, use it on grass", met: |e| e == GameEvent::Tilled },
+    Goal { text: "Plant a crop", hint: "Seed hides in tall grass", met: |e| e == GameEvent::Planted },
+    Goal {
+        text: "Harvest a crop",
+        hint: "Water nearby, wait till tall",
+        met: |e| matches!(e, GameEvent::Harvested { .. }),
     },
 ];
 
@@ -70,7 +89,7 @@ const fn achievement(name: &'static str, text: &'static str, met: fn(GameEvent) 
 }
 
 /// Numbered in saved worlds, so new ones go at the end.
-pub const ACHIEVEMENTS: [Achievement; 9] = [
+pub const ACHIEVEMENTS: [Achievement; 12] = [
     achievement("First night", "Live to see the morning", |e| e == GameEvent::Survived),
     achievement("A roof of my own", "Be under a roof at night", |e| e == GameEvent::Sheltered),
     achievement("Toolmaker", "Make your first tool", |e| matches!(e, GameEvent::Crafted(b) if b.tool().is_some())),
@@ -89,6 +108,9 @@ pub const ACHIEVEMENTS: [Achievement; 9] = [
         hidden: true,
         met: |e| e == GameEvent::Burned,
     },
+    achievement("First harvest", "Take in a ripe crop", |e| matches!(e, GameEvent::Harvested { .. })),
+    achievement("Green fingers", "Harvest in the snow season", |e| e == GameEvent::Harvested { winter: true }),
+    achievement("Summer again", "Live through the snow season", |e| e == GameEvent::WinterOver),
 ];
 
 /// Seconds a new achievement stays on screen.

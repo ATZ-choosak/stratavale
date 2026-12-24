@@ -81,11 +81,13 @@ impl App {
         session.progress.pinned = meta.pinned;
         self.previous = session.player.position;
         self.owed = 0.0;
+        session.farm.restore(&edits);
         session.fluids.restore(edits);
 
         self.session = session;
         self.environment = Environment::new(meta.time, meta.weather);
         self.environment.day = meta.day;
+        self.environment.settle();
         self.flurry = 0.0;
         self.current = Some(dir);
         self.world_name = meta.name;

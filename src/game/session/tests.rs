@@ -1,0 +1,377 @@
+use super::*;
+use crate::game::{Cue, Stack, vitals::MAX_HEALTH};
+use std::collections::HashMap;
+
+/// Stone floor up to y = 79 plus whatever the test changes.
+#[derive(Default)]
+struct Flat(HashMap<IVec3, Block>);
+
+impl Terrain for Flat {
+    fn block(&self, p: IVec3) -> Block {
+        self.0.get(&p).copied().unwrap_or(if p.y < 80 { Block::Stone } else { Block::Air })
+    }
+
+    fn set_blocks(&mut self, changes: &[(IVec3, Block)]) -> usize {
+        self.0.extend(changes.iter().copied());
+        changes.len()
+    }
+}
+
+const UNDER: IVec3 = IVec3::new(0, 79, 0);
+
+/// A player standing on the floor looking straight down.
+fn standing(mode: Mode) -> (Session, Flat) {
+    let mut s = Session::new(mode, Vec3::new(0.5, 80.001, 0.5));
+    s.player.pitch = -1.55;
+    (s, Flat::default())
+}
+
+fn hold(s: &mut Session, world: &mut Flat, buttons: Buttons, seconds: f32) {
+    for _ in 0..(seconds * 60.0).round() as u32 {
+        s.update(Input::default(), buttons, 1.0 / 60.0, world);
+    }
+}
+
+const ATTACK: Buttons = Buttons { attack: true, place: false };
+const PLACE: Buttons = Buttons { attack: false, place: true };
+
+#[test]
+fn mining_placing_buckets_and_pickups_are_heard() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    world.set_block(UNDER, Block::Dirt);
+    let mut heard = Vec::new();
+    for (buttons, seconds) in [(Buttons { attack: true, place: false }, 1.0), (Buttons::default(), 1.5)] {
+        hold(&mut s, &mut world, buttons, seconds);
+    }
+    heard.extend(s.cues.drain(..).map(|c| c.0));
+    for expected in [Cue::Dig(Block::Dirt), Cue::Break(Block::Dirt), Cue::Pickup] {
+        assert!(heard.contains(&expected), "{expected:?} missing from {heard:?}");
+    }
+    s.player.pitch = -0.6;
+    hold(&mut s, &mut world, PLACE, 0.1);
+    assert!(s.cues.iter().any(|c| matches!(c.0, Cue::Place(_))), "{:?}", s.cues);
+}
+
+#[test]
+fn a_bucket_moves_water_from_place_to_place() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    s.player.pitch = -0.6;
+    let bucket = s.inventory.slots.iter().position(|x| x.is_some_and(|x| x.block == Block::Bucket));
+    s.inventory.selected = bucket.expect("survival starts with a bucket");
+    let pond = s.target(&world).expect("ground ahead").before;
+    world.set_block(pond, Block::Water);
+    hold(&mut s, &mut world, PLACE, 1.0 / 60.0);
+    assert_eq!(s.inventory.selected_block(), Some(Block::WaterBucket));
+    assert!(!world.block(pond).is_water());
+    hold(&mut s, &mut world, Buttons::default(), 0.1);
+    hold(&mut s, &mut world, PLACE, 1.0 / 60.0);
+    assert_eq!(s.inventory.selected_block(), Some(Block::Bucket));
+    assert_eq!(world.block(pond), Block::Water);
+}
+
+#[test]
+fn raycast_reports_the_face_that_was_hit() {
+    let world = Flat::default();
+    let hit = raycast(Vec3::new(0.5, 82.5, 0.5), Vec3::new(0.3, -1.0, 0.0), 6.0, &world).unwrap();
+    assert_eq!(hit.before, hit.block + IVec3::Y);
+    assert_eq!(hit.block.y, 79);
+    assert!(raycast(Vec3::new(0.5, 82.5, 0.5), Vec3::Y, 6.0, &world).is_none());
+}
+
+#[test]
+fn creative_breaks_instantly_and_drops_the_block() {
+    let (mut s, mut world) = standing(Mode::Creative);
+    hold(&mut s, &mut world, ATTACK, 1.0 / 60.0);
+    assert_eq!(world.block(UNDER), Block::Air);
+    assert_eq!(s.broken, vec![(UNDER, Block::Stone)]);
+    assert!(s.swing < 1.0, "the hand swings");
+    assert_eq!(s.drops.list.len(), 1);
+}
+
+#[test]
+fn survival_takes_time_and_the_drop_is_picked_up() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    s.inventory.slots[0] = Some(Stack { block: Block::WoodPick, count: 1 });
+    hold(&mut s, &mut world, ATTACK, 0.5);
+    assert_eq!(world.block(UNDER), Block::Stone);
+    assert!(s.mining.is_some_and(|(p, done)| p == UNDER && done > 0.4));
+    hold(&mut s, &mut world, ATTACK, 0.5);
+    assert_eq!(world.block(UNDER), Block::Air);
+    hold(&mut s, &mut world, Buttons::default(), 1.5);
+    assert!(s.drops.list.is_empty());
+    assert_eq!(s.inventory.count(Block::Stone), 1);
+}
+
+#[test]
+fn rock_crumbles_to_nothing_without_the_right_pick() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    hold(&mut s, &mut world, ATTACK, 1.0);
+    assert_eq!(s.missing_pick(&world), Some(1));
+    hold(&mut s, &mut world, ATTACK, 1.0);
+    assert_eq!(world.block(UNDER), Block::Air);
+    assert!(s.drops.list.is_empty());
+}
+
+#[test]
+fn a_workbench_opens_and_lets_tools_be_made() {
+    use crate::game::command::{Action, Command};
+    use crate::game::craft::recipe_for;
+    let (mut s, mut world) = standing(Mode::Survival);
+    s.player.pitch = -0.6;
+    for block in [Block::Planks, Block::Planks, Block::Planks, Block::Stick, Block::Stick] {
+        s.inventory.add(block);
+    }
+    let pick = Command { player: s.id, action: Action::Craft(recipe_for(Block::WoodPick).unwrap()) };
+    s.survey(&world);
+    assert!(!s.apply(pick), "no bench yet");
+
+    let spot = s.target(&world).expect("ground ahead").before;
+    world.set_block(spot, Block::Workbench);
+    hold(&mut s, &mut world, PLACE, 0.5);
+    assert!(std::mem::take(&mut s.open_station));
+    s.survey(&world);
+    assert!(s.apply(pick));
+    s.work(1.0, &world);
+    assert_eq!(s.inventory.count(Block::WoodPick), 0, "still at it");
+    s.work(10.0, &world);
+    assert_eq!(s.inventory.count(Block::WoodPick), 1);
+    let slot = s.made.and_then(|m| m.slot).expect("says where it went");
+    assert_eq!(s.inventory.slots[slot].map(|x| x.block), Some(Block::WoodPick));
+
+    // Walking off before the end spoils the work but uses nothing up.
+    for block in [Block::Planks, Block::Planks, Block::Planks, Block::Stick, Block::Stick] {
+        s.inventory.add(block);
+    }
+    assert!(s.apply(pick));
+    world.set_block(spot, Block::Air);
+    s.work(10.0, &world);
+    assert!(s.made.is_some_and(|m| m.slot.is_none()));
+    assert_eq!(s.inventory.count(Block::Planks), 3);
+    world.set_block(spot, Block::Workbench);
+    assert!(s.progress.has(2), "made the first tool");
+    assert!(!s.apply(Command { player: crate::game::command::PlayerId(1), ..pick }));
+
+    // A tool is not something to build with.
+    s.inventory.selected =
+        s.inventory.slots.iter().position(|x| x.is_some_and(|x| x.block == Block::WoodPick)).unwrap();
+    hold(&mut s, &mut world, Buttons::default(), 0.1);
+    world.set_block(spot, Block::Air);
+    hold(&mut s, &mut world, PLACE, 0.5);
+    assert_eq!(world.block(spot), Block::Air);
+}
+
+#[test]
+fn a_hoe_makes_a_bed_that_takes_seed_and_gives_a_harvest() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    world.set_block(UNDER, Block::Grass);
+    s.inventory.slots[0] = Some(Stack { block: Block::Hoe, count: 1 });
+    s.inventory.slots[1] = Some(Stack { block: Block::Potato, count: 2 });
+    hold(&mut s, &mut world, PLACE, 0.1);
+    assert_eq!(world.block(UNDER), Block::Farmland);
+
+    // Out of season it stays in the pack.
+    s.inventory.selected = 1;
+    s.air.day = 7;
+    hold(&mut s, &mut world, Buttons::default(), 0.1);
+    hold(&mut s, &mut world, PLACE, 0.5);
+    assert_eq!(world.block(UNDER + IVec3::Y), Block::Air);
+    assert!(s.note.as_ref().is_some_and(|n| n.0.contains("sprout")), "{:?}", s.note);
+
+    s.air.day = 14;
+    s.vitals.food = 5.0;
+    hold(&mut s, &mut world, Buttons::default(), 0.1);
+    hold(&mut s, &mut world, PLACE, 3.0);
+    assert_eq!(world.block(UNDER + IVec3::Y), Crop::Potato.block(0));
+    assert_eq!(s.inventory.count(Block::Potato), 1, "planted one, ate none");
+
+    world.set_block(UNDER + IVec3::Y, Crop::Potato.block(2));
+    s.remove(UNDER + IVec3::Y, &mut world);
+    assert!(s.drops.list.len() >= 2);
+    assert!(s.progress.has(9), "first harvest");
+}
+
+#[test]
+fn a_night_under_a_roof_is_noticed_and_so_is_the_morning() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    world.set_block(IVec3::new(0, 83, 0), Block::Planks);
+    s.air.daylight = 0.0;
+    hold(&mut s, &mut world, Buttons::default(), 0.1);
+    assert!(s.progress.has(1) && !s.progress.has(0));
+    s.air.daylight = 1.0;
+    hold(&mut s, &mut world, Buttons::default(), 0.1);
+    assert!(s.progress.has(0));
+}
+
+#[test]
+fn placing_uses_up_survival_items_but_not_creative_ones() {
+    for (mode, left) in [(Mode::Survival, 1), (Mode::Creative, 1)] {
+        let (mut s, mut world) = standing(mode);
+        s.player.pitch = -0.6;
+        if mode == Mode::Survival {
+            s.inventory.add(Block::Dirt);
+            s.inventory.add(Block::Dirt);
+        }
+        hold(&mut s, &mut world, PLACE, 1.0 / 60.0);
+        assert_eq!(world.0.len(), 1, "{mode:?}");
+        assert_eq!(s.inventory.slots[0].unwrap().count, left);
+    }
+}
+
+#[test]
+fn water_flows_into_a_dug_hole() {
+    let (mut s, mut world) = standing(Mode::Creative);
+    world.set_block(UNDER + IVec3::X, Block::Water);
+    hold(&mut s, &mut world, ATTACK, 1.0 / 60.0);
+    hold(&mut s, &mut world, Buttons::default(), 1.0);
+    assert!(world.block(UNDER).is_water());
+}
+
+#[test]
+fn a_block_cannot_be_placed_inside_the_player() {
+    let (mut s, mut world) = standing(Mode::Creative);
+    hold(&mut s, &mut world, PLACE, 0.5);
+    assert!(world.0.is_empty());
+}
+
+#[test]
+fn falling_hurts_survival_players_only() {
+    for (mode, hurt) in [(Mode::Survival, true), (Mode::Creative, false)] {
+        let mut s = Session::new(mode, Vec3::new(0.5, 92.0, 0.5));
+        hold(&mut s, &mut Flat::default(), Buttons::default(), 2.0);
+        assert_eq!(s.vitals.health < MAX_HEALTH, hurt, "{mode:?} {}", s.vitals.health);
+    }
+}
+
+#[test]
+fn drowning_and_lava_can_kill() {
+    let mut v = Vitals::default();
+    for _ in 0..600 {
+        v.update(0.1, 0.0, false, true);
+    }
+    assert!(v.dead());
+    let mut v = Vitals::default();
+    for _ in 0..50 {
+        v.update(0.1, 0.0, true, false);
+    }
+    assert!(v.dead());
+}
+
+#[test]
+fn walking_bobs_the_head_and_standing_does_not() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    hold(&mut s, &mut world, Buttons::default(), 0.5);
+    assert_eq!(s.head_bob(), (0.0, 0.0));
+    let walk = Input { forward: true, ..Default::default() };
+    for _ in 0..30 {
+        s.update(walk, Buttons::default(), 1.0 / 60.0, &mut world);
+    }
+    assert!(s.bob_amount > 0.9);
+}
+
+#[test]
+fn only_creative_can_fly() {
+    let (mut s, _) = standing(Mode::Survival);
+    // The rainy season adds next to nothing of its own.
+    s.air.day = 7;
+    s.toggle_flight();
+    assert!(!s.player.flying);
+    s.set_mode(Mode::Creative);
+    s.toggle_flight();
+    assert!(s.player.flying);
+    s.set_mode(Mode::Survival);
+    assert!(!s.player.flying);
+}
+
+#[test]
+fn a_killed_pig_leaves_pork_that_can_be_eaten() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    s.mobs.loot.push((mobs::Kind::Pig, Vec3::new(4.5, 80.0, 0.5)));
+    hold(&mut s, &mut world, Buttons::default(), 0.1);
+    assert!((1..=3).contains(&s.drops.list.len()));
+    assert!(s.drops.list.iter().all(|d| d.block == Block::Porkchop));
+
+    s.inventory.slots[0] = Some(Stack { block: Block::Porkchop, count: 2 });
+    hold(&mut s, &mut world, PLACE, 2.0);
+    assert_eq!(s.inventory.slots[0].unwrap().count, 2, "nothing to gain on a full stomach");
+    s.vitals.food = 5.0;
+    hold(&mut s, &mut world, PLACE, 1.5);
+    assert_eq!(s.inventory.slots[0].unwrap().count, 1);
+    assert!(s.vitals.food > 10.0 && world.0.is_empty(), "{}", s.vitals.food);
+    assert!(s.cues.iter().any(|c| c.0 == Cue::Eat));
+}
+
+#[test]
+fn thrown_items_burn_in_lava() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    for dx in 1..8 {
+        world.set_block(UNDER + IVec3::X * dx, Block::Lava);
+    }
+    s.player.pitch = -0.3;
+    s.inventory.slots[0] = Some(Stack { block: Block::Dirt, count: 3 });
+    s.throw_held();
+    assert_eq!(s.inventory.slots[0].unwrap().count, 2);
+    hold(&mut s, &mut world, Buttons::default(), 2.0);
+    assert!(s.drops.list.is_empty() && s.cues.iter().any(|c| c.0 == Cue::Burn));
+}
+
+#[test]
+fn a_torch_needs_something_under_it() {
+    let (mut s, mut world) = standing(Mode::Creative);
+    s.player.pitch = -0.6;
+    s.inventory.slots[0] = Some(Stack { block: Block::Torch, count: 1 });
+    let spot = s.target(&world).expect("ground ahead").before;
+    hold(&mut s, &mut world, PLACE, 1.0 / 60.0);
+    assert_eq!(world.block(spot), Block::Torch);
+    s.remove(spot - IVec3::Y, &mut world);
+    assert_eq!(world.block(spot), Block::Air);
+    assert!(s.drops.list.iter().any(|d| d.block == Block::Torch));
+}
+
+#[test]
+fn coal_comes_out_only_with_a_pick() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    world.set_block(UNDER, Block::CoalOre);
+    s.remove(UNDER, &mut world);
+    assert!(s.drops.list.is_empty());
+    s.inventory.slots[0] = Some(Stack { block: Block::WoodPick, count: 1 });
+    world.set_block(UNDER, Block::CoalOre);
+    s.remove(UNDER, &mut world);
+    assert_eq!(s.drops.list.len(), 1);
+}
+
+/// The flat floor, in a chosen biome.
+struct Land(Flat, crate::world::worldgen::Biome);
+
+impl Terrain for Land {
+    fn block(&self, p: IVec3) -> Block {
+        self.0.block(p)
+    }
+
+    fn set_blocks(&mut self, changes: &[(IVec3, Block)]) -> usize {
+        self.0.set_blocks(changes)
+    }
+
+    fn biome(&self, _: i32, _: i32) -> Option<crate::world::worldgen::Biome> {
+        Some(self.1)
+    }
+}
+
+#[test]
+fn snow_chills_and_desert_noon_bakes() {
+    use crate::world::worldgen::Biome;
+    for (biome, sign) in [(Biome::Snowfield, -1.0), (Biome::Desert, 1.0), (Biome::Plains, 0.0)] {
+        let (mut s, _) = standing(Mode::Survival);
+        // The rainy season adds next to nothing of its own.
+        s.air.day = 7;
+        let mut land = Land(Flat::default(), biome);
+        for _ in 0..60 * 60 {
+            s.update(Input::default(), Buttons::default(), 1.0 / 60.0, &mut land);
+        }
+        let warmth = s.vitals.warmth;
+        if sign == 0.0 {
+            assert!(warmth.abs() < 0.1 && s.vitals.health == MAX_HEALTH, "{warmth}");
+        } else {
+            assert!(warmth * sign > 0.72 && s.vitals.health < MAX_HEALTH, "{biome:?} {warmth}");
+        }
+    }
+}

@@ -2,7 +2,8 @@
 //! rules match the ones in `shader.wgsl`, so an icon looks like its block.
 
 use crate::world::block::{
-    Block, GRASS_TOP, MAT_BENCH, MAT_FURNACE, MAT_GLOW, MAT_GRASS_SIDE, MAT_LAVA, MAT_LEAVES, MAT_ORE, MAT_PLANKS, Tool,
+    Block, GRASS_TOP, MAT_BENCH, MAT_FURNACE, MAT_GLASS, MAT_GLOW, MAT_GRASS_SIDE, MAT_LAVA, MAT_LEAVES, MAT_ORE,
+    MAT_PLANKS, MAT_SOIL, Tool,
 };
 
 /// Cells along one edge of a cube face in an icon.
@@ -54,6 +55,10 @@ pub fn cube(block: Block, face_y: i32, u: usize, v: usize) -> [u8; 3] {
         MAT_FURNACE if face_y == 0 && (2..=5).contains(&u) && (4..=6).contains(&v) => {
             color = if v == 6 { [250, 132, 30] } else { [24, 18, 18] };
         }
+        MAT_SOIL if v.is_multiple_of(2) => color = scale(color, 0.7),
+        // Icons cannot be see-through, so glass is a pale pane in a frame.
+        MAT_GLASS if u == 0 || u == 7 || v == 0 || v == 7 || u + v == 4 => return [236, 246, 250],
+        MAT_GLASS => return scale(color, 0.72),
         _ => {}
     }
     scale(color, 0.86 + 0.26 * grain)
@@ -160,6 +165,9 @@ fn gear(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
         });
     }
     let shaded = |light: bool| Some(scale(head, if light { 1.12 } else { 0.82 }));
+    if block.is_goods() {
+        return goods(block, px, py).and_then(shaded);
+    }
     match block.tool()?.0 {
         Tool::Pick => {
             // A curved head across the top of the handle.
@@ -167,6 +175,15 @@ fn gear(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
             let top = 14.0 - dx * dx / 11.0;
             if dx < 7.0 && (py as f32) <= top && (py as f32) > top - 2.6 {
                 return shaded((py as f32) > top - 1.3);
+            }
+        }
+        Tool::Hoe => {
+            // A flat blade bent over to one side.
+            if (8..=12).contains(&px) && (12..=13).contains(&py) {
+                return shaded(py == 13);
+            }
+            if (11..=12).contains(&px) && (9..=11).contains(&py) {
+                return shaded(false);
             }
         }
         Tool::Axe => {
@@ -182,15 +199,34 @@ fn gear(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
     handle.filter(|_| py <= 13)
 }
 
+/// Produce and other goods: true for the lit side, false for the shaded one,
+/// None outside the shape.
+fn goods(block: Block, px: usize, py: usize) -> Option<bool> {
+    let (x, y) = (px as f32 - 7.5, py as f32 - 7.5);
+    let round = |dx: f32, dy: f32, w: f32, h: f32| ((x - dx) / w).powi(2) + ((y - dy) / h).powi(2) <= 1.0;
+    let inside = match block {
+        // A little heap of grains.
+        Block::Rice => round(0.0, -3.0, 6.0, 3.5) && !(px * 3 + py * 5).is_multiple_of(7),
+        Block::Potato | Block::BakedPotato => round(0.0, 0.0, 6.0, 4.5),
+        Block::Corn => round(0.0, 0.0, 3.2, 6.8) && !(px + py).is_multiple_of(4),
+        Block::Pumpkin => round(-2.5, -0.5, 4.0, 5.0) || round(2.5, -0.5, 4.0, 5.0) || round(0.0, 5.0, 1.0, 2.0),
+        Block::Cotton => round(-3.0, 0.0, 3.5, 3.5) || round(3.0, 0.0, 3.5, 3.5) || round(0.0, 3.0, 3.5, 3.5),
+        Block::Mushroom => (round(0.0, 2.0, 6.5, 4.5) && y >= 1.0) || (x.abs() < 2.0 && (-6.0..1.0).contains(&y)),
+        // Body and sleeves.
+        _ => (x.abs() < 3.5 && (-6.0..6.0).contains(&y)) || (x.abs() < 6.5 && (1.0..6.0).contains(&y)),
+    };
+    inside.then_some(x < 1.0)
+}
+
 /// One pixel of a flat picture (a plant or an item), `py` counted from the ground; None is empty.
 pub fn flat(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
     if block == Block::Torch {
         return torch(px, py);
     }
-    if block.tool().is_some() || block.is_material() {
+    if block.tool().is_some() || block.is_material() || block.is_goods() {
         return gear(block, px, py);
     }
-    if block.food().is_some() {
+    if block.is_meat() {
         return meat(block, px, py);
     }
     if block.is_bucket() {

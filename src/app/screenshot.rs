@@ -23,7 +23,7 @@ const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
 
 /// Loads meshes until the world stops changing.
-fn settle(world: &mut World, renderer: &mut Renderer, at: Vec3) -> Result<(), String> {
+pub(super) fn settle(world: &mut World, renderer: &mut Renderer, at: Vec3) -> Result<(), String> {
     let start = Instant::now();
     let mut quiet = Instant::now();
     while !world.fully_loaded(at) || quiet.elapsed() < Duration::from_millis(400) {
@@ -154,6 +154,8 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
     }
     let mut environment = Environment::new(options.time, options.weather);
     environment.day = options.day;
+    environment.settle();
+    session.air.day = options.day;
     renderer.set_shadow_quality(settings.shadows);
     if options.weather == Weather::Storm {
         environment.strike(options.seed);

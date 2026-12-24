@@ -3,6 +3,7 @@
 use glam::{IVec3, Vec3};
 
 use super::Terrain;
+use super::season::Season;
 use super::sky::Weather;
 use crate::world::block::Block;
 use crate::world::chunk::HEIGHT;
@@ -16,11 +17,19 @@ pub struct Air {
     pub weather: Weather,
     /// How much is falling, 0..1.
     pub rain: f32,
+    /// Days gone by, which gives the season.
+    pub day: u32,
+}
+
+impl Air {
+    pub fn season(self) -> Season {
+        Season::of(self.day)
+    }
 }
 
 impl Default for Air {
     fn default() -> Self {
-        Self { daylight: 1.0, weather: Weather::Clear, rain: 0.0 }
+        Self { daylight: 1.0, weather: Weather::Clear, rain: 0.0, day: 0 }
     }
 }
 
@@ -55,6 +64,7 @@ pub fn surroundings(terrain: &impl Terrain, position: Vec3, air: Air, holding_to
     if falling {
         warmth -= if air.weather == Weather::Snow { 0.55 } else { 0.2 } * air.rain;
     }
+    warmth += air.season().warmth(air.daylight);
     // A roof keeps off the worst of either.
     if covered {
         warmth *= if desert { 0.35 } else { 0.7 };

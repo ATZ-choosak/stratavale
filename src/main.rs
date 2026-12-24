@@ -11,7 +11,7 @@ mod world;
 
 use std::process::ExitCode;
 
-use app::{cli, screenshot};
+use app::{bench, cli, screenshot};
 
 fn main() -> ExitCode {
     let options = match cli::parse(std::env::args().skip(1)) {
@@ -32,6 +32,7 @@ fn main() -> ExitCode {
     }
     let result = match options.screenshot.clone() {
         Some(path) => screenshot::capture(&options, &path),
+        None if options.bench => bench::run(&options),
         None => app::run(options),
     };
     match result {

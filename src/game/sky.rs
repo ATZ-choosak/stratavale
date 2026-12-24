@@ -2,6 +2,7 @@
 
 use glam::Vec3;
 
+use super::season::{SEASON_DAYS, Season};
 use crate::noise;
 
 /// Real seconds for a full day and night.
@@ -101,7 +102,41 @@ impl Environment {
     pub fn settle(&mut self) {
         self.rain = (self.weather != Weather::Clear) as u32 as f32;
         self.storm = (self.weather == Weather::Storm) as u32 as f32;
-        self.snow_cover = (self.weather == Weather::Snow) as u32 as f32;
+        self.snow_cover = self.lying_snow();
+    }
+
+    pub fn season(&self) -> Season {
+        Season::of(self.day)
+    }
+
+    /// How much snow the ground tends toward.
+    fn lying_snow(&self) -> f32 {
+        match (self.weather, self.season()) {
+            (Weather::Snow, _) => 1.0,
+            (_, Season::Snow) => 0.6,
+            _ => 0.0,
+        }
+    }
+
+    /// Moves to the first morning of the next season.
+    pub fn skip_season(&mut self) {
+        let before = self.season();
+        self.day = (self.day / SEASON_DAYS + 1) * SEASON_DAYS;
+        self.season_turned(before);
+        self.settle();
+    }
+
+    /// Rain freezes when the snow season comes, and snow stops when it goes.
+    fn season_turned(&mut self, before: Season) {
+        let now = self.season();
+        if now == before {
+            return;
+        }
+        if now == Season::Snow && matches!(self.weather, Weather::Rain | Weather::Storm) {
+            self.weather = Weather::Snow;
+        } else if now != Season::Snow && self.weather == Weather::Snow {
+            self.weather = Weather::Clear;
+        }
     }
 
     fn roll(&self, seed: u64, salt: i32) -> f32 {
@@ -111,7 +146,13 @@ impl Environment {
     /// How long a spell lasts: clear weather outlasts the rest.
     fn spell(&self, seed: u64) -> f32 {
         let r = self.roll(seed, 9);
-        if self.weather == Weather::Clear { 180.0 + r * 280.0 } else { 70.0 + r * 110.0 }
+        // How long the sky stays clear between spells depends on the season.
+        let dry = match self.season() {
+            Season::Summer | Season::Cool => 1.6,
+            Season::Rainy => 0.5,
+            Season::Snow => 1.0,
+        };
+        if self.weather == Weather::Clear { (180.0 + r * 280.0) * dry } else { 70.0 + r * 110.0 }
     }
 
     pub fn set_weather(&mut self, weather: Weather, seed: u64) {
@@ -125,17 +166,23 @@ impl Environment {
         if self.weather != Weather::Clear {
             return Weather::Clear;
         }
-        match self.roll(seed, 4) {
-            r if r < 0.45 => Weather::Rain,
-            r if r < 0.72 => Weather::Storm,
-            _ => Weather::Snow,
+        match (self.season(), self.roll(seed, 4)) {
+            (Season::Snow, _) => Weather::Snow,
+            (Season::Rainy, r) if r < 0.65 => Weather::Rain,
+            (Season::Rainy, _) => Weather::Storm,
+            (Season::Summer, r) if r < 0.15 => Weather::Rain,
+            (Season::Summer, r) if r < 0.3 => Weather::Storm,
+            (Season::Cool, r) if r < 0.15 => Weather::Rain,
+            _ => Weather::Clear,
         }
     }
 
     pub fn update(&mut self, dt: f32, day_cycle: bool, seed: u64) {
         if day_cycle {
             let next = self.time + dt / DAY_SECONDS;
+            let before = self.season();
             self.day = self.day.wrapping_add(next.floor() as u32);
+            self.season_turned(before);
             self.time = next.rem_euclid(1.0);
         }
         self.remaining -= dt;
@@ -150,7 +197,9 @@ impl Environment {
         ease(&mut self.storm, self.weather == Weather::Storm, 6.0);
         // Snow builds up over most of a minute and melts more slowly.
         let snowing = self.weather == Weather::Snow;
-        ease(&mut self.snow_cover, snowing, if snowing { 45.0 } else { 70.0 });
+        let target = self.lying_snow();
+        let step = dt / if snowing { 45.0 } else { 70.0 };
+        self.snow_cover += (target - self.snow_cover).clamp(-step, step);
 
         if let Some(bolt) = &mut self.bolt {
             bolt.age += dt;
@@ -210,6 +259,7 @@ impl Environment {
         sky.horizon += white * 0.5;
 
         sky.snow_cover = self.snow_cover;
+        sky.season = self.season() as u32 as f32;
         sky.wind = 1.0 + 1.2 * self.rain + 2.6 * storm - 0.6 * snowing;
         sky.thickness = (0.3 * self.rain + 0.15 * storm + 0.2 * snowing).min(0.55);
         sky
@@ -261,6 +311,8 @@ pub struct SkyState {
     /// How much closer the fog is than on a clear day, 0..1.
     pub thickness: f32,
     /// 0..1 round the cycle: 0 new, 0.5 full.
+    /// 0 summer up to 3 snow, for the colour of growing things.
+    pub season: f32,
     pub moon_phase: f32,
 }
 
@@ -309,6 +361,7 @@ pub fn sky(time: f32, rain: f32) -> SkyState {
         wind: 1.0,
         thickness: 0.3 * rain,
         moon_phase: 0.5,
+        season: 0.0,
     }
 }
 
@@ -329,6 +382,7 @@ mod tests {
     #[test]
     fn weather_changes_by_itself_and_time_wraps() {
         let mut env = Environment::new(0.99, Weather::Clear);
+        env.day = 7;
         env.update(12.0, true, 1);
         assert!(env.time < 0.05);
         env.update(1000.0, false, 1);

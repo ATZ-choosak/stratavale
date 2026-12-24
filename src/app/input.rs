@@ -140,6 +140,7 @@ impl App {
                 self.command(Deed::Pin(next));
             }
             Action::Achievements => self.set_screen(Screen::Achievements),
+            Action::NextSeason => self.environment.skip_season(),
         }
     }
 

@@ -398,6 +398,11 @@ fn grip(out: &mut Vec<FxVertex>, arm: Mat4, light: Vec3, block: Block) {
         for layer in [-0.008, 0.0, 0.008] {
             flat_card(out, at * Mat4::from_translation(v(0.0, 0.0, layer)), 0.0175, 0.0, light, block);
         }
+    } else if block.is_goods() {
+        let at = upright(v(-0.012, -0.02, -0.15)) * Mat4::from_rotation_y(0.5);
+        for layer in [-0.008, 0.0, 0.008] {
+            flat_card(out, at * Mat4::from_translation(v(0.0, 0.0, layer)), 0.012, 0.0, light, block);
+        }
     } else if block.is_material() {
         let at = upright(v(-0.012, 0.03, -0.155)) * Mat4::from_rotation_y(0.6);
         box_at(out, at, [0.0, 0.0, 0.0], [0.085, 0.028, 0.045], light, block.appearance(0).0);
@@ -405,7 +410,7 @@ fn grip(out: &mut Vec<FxVertex>, arm: Mat4, light: Vec3, block: Block) {
         // The stem runs down into the fist.
         let at = upright(v(-0.01, -0.035, -0.14)) * Mat4::from_rotation_y(-0.35);
         flat_card(out, at, 0.0135, -0.5, light, block);
-    } else if block.food().is_some() {
+    } else if block.is_meat() {
         // Gripped by the bone, the meat above the fist.
         let at = upright(v(-0.015, -0.005, -0.145)) * Mat4::from_rotation_y(0.5) * Mat4::from_rotation_z(0.15);
         meat_model(out, at, 0.082, light, block);
@@ -504,9 +509,9 @@ pub fn held_item(out: &mut Vec<FxVertex>, at: Mat4, half: f32, light: Vec3, bloc
         torch_model(out, lowered(half * 1.2), half * 2.6, light);
     } else if block.is_bucket() {
         bucket_model(out, lowered(half), half * 0.9, light, block);
-    } else if block.food().is_some() {
+    } else if block.is_meat() {
         meat_model(out, lowered(if block == Block::RawFish { 0.0 } else { half }), half * 0.8, light, block);
-    } else if block.is_plant() || block.tool().is_some() || block.is_material() {
+    } else if block.is_plant() || block.tool().is_some() || block.is_material() || block.is_goods() {
         flat_card(out, at, half * 2.6 / texture::PLANT_CELLS as f32, -1.3, light, block);
     } else {
         textured_cube(out, at, half, light, block);

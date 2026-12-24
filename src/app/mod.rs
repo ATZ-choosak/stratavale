@@ -1,5 +1,6 @@
 //! Window, input handling, menus, saving and the game loop.
 
+pub mod bench;
 pub mod cli;
 mod frame;
 mod input;

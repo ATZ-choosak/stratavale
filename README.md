@@ -82,6 +82,11 @@ You can switch mode from the pause menu.
 
 ## Crafting
 
+Only planks, sticks and a workbench can be made by hand; everything else needs
+a station. Work takes a few seconds, shown by a progress bar, and the screen
+says which slot the result went to. It carries on if you close the book, as long
+as you stay by the station.
+
 Press **C**, or right click a workbench, furnace or anvil (hold Shift to build
 against one instead). The recipe book shows what you have, what is missing and
 where to find it, and can pin one recipe to the screen.
@@ -100,6 +105,36 @@ Axes chop wood faster. One lump of coal heats eight smelts.
 
 In survival a checklist leads through the first steps (turn it off under
 Settings), and achievements are listed in the pause menu.
+
+## Speed
+
+`stratavale --bench` times frames off screen (add `--distance N`). Shadows cost
+the most; lower them in Settings if the game is slow.
+
+## Seasons and farming
+
+A season is seven days: summer (hot and dry), rainy, cool (dry and mild), then
+snow. Creative can jump ahead from the pause menu.
+
+Make a **hoe**, right click grass or dirt to make a bed, then right click the bed
+while holding a crop to plant it. Wild seed turns up when you break tall grass.
+A crop needs water within four blocks (or rain) and light, and ripens in about a
+day. Unripe plants only give back what you planted.
+
+| Crop | Grows in |
+| --- | --- |
+| Rice | Rainy |
+| Corn, cotton | Summer, rainy |
+| Pumpkin | Summer, cool |
+| Potato | Cool |
+| Mushroom | Any season, under cover, no water |
+
+Out of season, crops wither. A **greenhouse** (glass overhead and a furnace
+within four blocks) grows anything all year.
+
+Fresh meat, corn and mushrooms go off overnight, fastest in summer and not at
+all in winter. Smoke meat or bake potatoes in a furnace to keep them. Six cotton
+make a warm coat, which helps while you carry it.
 
 ## Food, temperature and light
 
@@ -157,7 +192,7 @@ cargo run --release -- --sounds sounds-preview
 
 ## Not yet included
 
-Farming, seasons, weapons, vehicles, villages, chests, beds, tool wear,
+Weapons, vehicles, villages, chests, beds, tool wear,
 multiplayer and wall torches. Animals and dropped items are not
 saved.
 
@@ -168,7 +203,7 @@ saved.
 | `src/app/` | Window and game loop (`mod.rs`, `frame.rs`), controls (`input.rs`), opening and saving worlds (`worlds.rs`), command line (`cli.rs`), test pictures (`screenshot.rs`) |
 | `src/audio/` | Sound generator (`synth.rs`) and mixer |
 | `src/world/` | Blocks, chunks, terrain generation, chunk meshes, flowing water and lava |
-| `src/game/` | The player session, commands, crafting, tutorial and achievements, inventory, health, movement, animals, dropped items, time and weather |
+| `src/game/` | The player session (`session/`), farming, seasons, commands, crafting, tutorial and achievements, inventory, health, movement, animals, dropped items, time and weather |
 | `src/graphics/` | Renderer and shader, scene building, effects, animal and player models, block textures |
 | `src/ui/` | Menus (`screens.rs`), HUD and slots (`hud.rs`), drawing basics (`canvas.rs`), pixel font |
 | `src/storage/` | Saved worlds and settings |

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::world::block::{Block, Fluid, MAT_GLOW, MAT_LEAVES, MAT_PLAIN};
+use crate::world::block::{Block, Fluid, MAT_GLASS, MAT_GLOW, MAT_LEAVES, MAT_PLAIN};
 use crate::world::chunk::{Chunk, HEIGHT, SIZE};
 
 #[repr(C)]
@@ -23,6 +23,9 @@ pub struct Vertex {
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    /// How many of the first indices belong to faces with no holes in them,
+    /// which the graphics card can draw much faster.
+    pub opaque: u32,
 }
 
 #[derive(Default)]
@@ -284,13 +287,19 @@ fn plant(mesh: &mut MeshData, [x, y, z]: [i32; 3], block: Block, (sky, glow): (u
     let (rgb, material) = block.appearance(0);
     const LO: f32 = 0.12;
     const HI: f32 = 0.88;
+    // Young crops stand lower.
+    let height = match block.crop() {
+        Some((_, 0)) => 0.35,
+        Some((_, 1)) => 0.65,
+        _ => 0.999,
+    };
     for [(x0, z0), (x1, z1)] in [[(LO, LO), (HI, HI)], [(LO, HI), (HI, LO)]] {
         let base = mesh.vertices.len() as u32;
         for (px, pz, up) in [(x0, z0, false), (x1, z1, false), (x1, z1, true), (x0, z0, true)] {
             // Lit like the ground; only the tips move in the wind.
             let face = 2 | if up { SWAY } else { 0 };
             mesh.vertices.push(Vertex {
-                position: [x as f32 + px, y as f32 + if up { 0.999 } else { 0.0 }, z as f32 + pz],
+                position: [x as f32 + px, y as f32 + if up { height } else { 0.0 }, z as f32 + pz],
                 color: [rgb[0], rgb[1], rgb[2], material],
                 light: [3, sky, face, glow],
             });
@@ -303,6 +312,8 @@ fn plant(mesh: &mut MeshData, [x, y, z]: [i32; 3], block: Block, (sky, glow): (u
 pub fn build(around: &Neighborhood, world_x: i32, world_z: i32) -> ChunkMesh {
     let volume = Volume::new(around);
     let mut mesh = ChunkMesh::default();
+    // Leaves, plants and glass, added after everything else.
+    let mut holes: Vec<u32> = Vec::new();
 
     for y in 0..HEIGHT {
         for z in 0..SIZE {
@@ -317,7 +328,9 @@ pub fn build(around: &Neighborhood, world_x: i32, world_z: i32) -> ChunkMesh {
                 }
                 if block.is_plant() {
                     let at = [world_x + x, y, world_z + z];
+                    let start = mesh.solid.indices.len();
                     plant(&mut mesh.solid, at, block, volume.light(x, y, z));
+                    holes.extend(mesh.solid.indices.drain(start..));
                     continue;
                 }
                 let fluid = block.fluid().map(|(f, _)| f);
@@ -372,11 +385,18 @@ pub fn build(around: &Neighborhood, world_x: i32, world_z: i32) -> ChunkMesh {
                     } else {
                         [1, 2, 3, 1, 3, 0]
                     };
-                    target.indices.extend(order.map(|i| base + i));
+                    let indices = order.map(|i| base + i);
+                    if matches!(material, MAT_LEAVES | MAT_GLASS) {
+                        holes.extend(indices);
+                    } else {
+                        target.indices.extend(indices);
+                    }
                 }
             }
         }
     }
+    mesh.solid.opaque = mesh.solid.indices.len() as u32;
+    mesh.solid.indices.extend(holes);
     mesh
 }
 

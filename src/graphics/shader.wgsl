@@ -106,6 +106,17 @@ fn shadow_at(world: vec3<f32>, normal: vec3<f32>) -> f32 {
     // Samples spread over a disc on a golden-angle spiral, which gives a soft,
     // even edge. Each one is already blended between four texels.
     let taps = i32(globals.weather.w);
+    // Most pixels are well inside light or shade: four samples round the edge
+    // of the disc settle those.
+    var edge = 0.0;
+    let reach = globals.weather.z * texel;
+    edge += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(reach.x, 0.0), clip.z);
+    edge += textureSampleCompareLevel(shadow_map, shadow_sampler, uv - vec2<f32>(reach.x, 0.0), clip.z);
+    edge += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.0, reach.y), clip.z);
+    edge += textureSampleCompareLevel(shadow_map, shadow_sampler, uv - vec2<f32>(0.0, reach.y), clip.z);
+    if edge == 0.0 || edge == 4.0 {
+        return edge * 0.25;
+    }
     var lit = 0.0;
     for (var i = 0; i < taps; i++) {
         let angle = f32(i) * 2.399963;
@@ -207,7 +218,7 @@ fn is_card(material: u32) -> bool {
     return material == 7u || material == 8u;
 }
 
-// Holes in leaves and the empty parts of plant cards.
+// Holes in leaves, the empty parts of plant cards and the clear part of glass.
 fn is_hole(input: VertexOut) -> bool {
     if input.material == 6u {
         let inside = input.world - face_normal(input.face) * 0.01;
@@ -215,6 +226,19 @@ fn is_hole(input: VertexOut) -> bool {
     }
     if is_card(input.material) {
         return plant_texel(input.material, input.world) == 0u;
+    }
+    if input.material == 13u {
+        // Only the frame and a glint are drawn.
+        let p = input.world;
+        var at = vec2<f32>(fract(p.x), fract(p.y));
+        if input.face < 2u {
+            at = vec2<f32>(fract(p.z), fract(p.y));
+        } else if input.face < 4u {
+            at = vec2<f32>(fract(p.x), fract(p.z));
+        }
+        let edge = at.x < 0.07 || at.x > 0.93 || at.y < 0.07 || at.y > 0.93;
+        let glint = abs(at.x + at.y - 0.55) < 0.035 && at.x > 0.15 && at.y > 0.15;
+        return !(edge || glint);
     }
     return false;
 }
@@ -244,11 +268,22 @@ fn lava_color(input: VertexOut, inside: vec3<f32>) -> vec3<f32> {
     return color;
 }
 
+// Faces with holes in them: leaves, plants and glass.
 @fragment
 fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     if is_hole(input) {
         discard;
     }
+    return shade(input);
+}
+
+// Everything else. Never discarding lets hidden pixels be skipped unshaded.
+@fragment
+fn fs_solid(input: VertexOut) -> @location(0) vec4<f32> {
+    return shade(input);
+}
+
+fn shade(input: VertexOut) -> vec4<f32> {
     // Sample just inside the block so the texel grid is stable on every face.
     let normal = face_normal(input.face);
     let inside = input.world - normal * 0.01;
@@ -297,6 +332,10 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             base *= 0.6;
         }
     }
+    if input.material == 12u && input.face == 2u && fract(inside.z * 4.0) < 0.4 {
+        // Furrows.
+        base *= 0.7;
+    }
     var fire = false;
     if input.material == 11u && input.face != 2u && input.face != 3u {
         if abs(across - 0.5) < 0.28 && up > 0.12 && up < 0.5 {
@@ -315,6 +354,18 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             if input.color.g > 0.7 {
                 base = vec3<f32>(202.0, 112.0, 34.0) / 255.0;
             }
+        }
+    }
+    // Green things change colour with the season. Pines stay as they are.
+    if base.g > base.r * 1.35 && base.g > base.b * 1.1 {
+        let season = globals.moon.y;
+        if season == 0.0 {
+            // Parched.
+            base *= vec3<f32>(1.45, 1.02, 0.62);
+        } else if season == 2.0 {
+            base *= vec3<f32>(1.12, 0.98, 0.85);
+        } else if season == 3.0 {
+            base = mix(base, base.g * vec3<f32>(0.82, 0.8, 0.7), 0.7);
         }
     }
     // Snow settles on whatever faces the open sky.

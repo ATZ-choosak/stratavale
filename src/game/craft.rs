@@ -43,16 +43,18 @@ pub enum Category {
     #[default]
     Basics,
     Tools,
+    Food,
     Stations,
 }
 
 impl Category {
-    pub const ALL: [Category; 3] = [Category::Basics, Category::Tools, Category::Stations];
+    pub const ALL: [Category; 4] = [Category::Basics, Category::Tools, Category::Food, Category::Stations];
 
     pub fn name(self) -> &'static str {
         match self {
             Category::Basics => "Basics",
             Category::Tools => "Tools",
+            Category::Food => "Food",
             Category::Stations => "Stations",
         }
     }
@@ -76,14 +78,14 @@ const fn recipe(
     Recipe { out, count, needs, station, category }
 }
 
-pub const RECIPES: [Recipe; 14] = {
+pub const RECIPES: [Recipe; 22] = {
     use Block::*;
     use Category::*;
     use Station as S;
     [
         recipe(Planks, 4, &[(Wood, 1)], S::Hand, Basics),
         recipe(Stick, 4, &[(Planks, 2)], S::Hand, Basics),
-        recipe(Torch, 4, &[(CoalOre, 1), (Stick, 1)], S::Hand, Basics),
+        recipe(Torch, 4, &[(CoalOre, 1), (Stick, 1)], S::Workbench, Basics),
         recipe(CopperIngot, 1, &[(CopperOre, 1)], S::Furnace, Basics),
         recipe(IronIngot, 1, &[(IronOre, 1)], S::Furnace, Basics),
         recipe(WoodPick, 1, &[(Planks, 3), (Stick, 2)], S::Workbench, Tools),
@@ -95,8 +97,32 @@ pub const RECIPES: [Recipe; 14] = {
         recipe(Workbench, 1, &[(Planks, 4)], S::Hand, Stations),
         recipe(Furnace, 1, &[(Stone, 8)], S::Workbench, Stations),
         recipe(Anvil, 1, &[(IronIngot, 6)], S::Workbench, Stations),
+        // Added in 1.8.
+        recipe(Glass, 1, &[(Sand, 1)], S::Furnace, Basics),
+        recipe(Hoe, 1, &[(Planks, 2), (Stick, 2)], S::Workbench, Tools),
+        recipe(Coat, 1, &[(Cotton, 6)], S::Workbench, Tools),
+        // Smoked and baked food keeps.
+        recipe(SmokedMeat, 1, &[(Porkchop, 1)], S::Furnace, Food),
+        recipe(SmokedMeat, 1, &[(Beef, 1)], S::Furnace, Food),
+        recipe(SmokedMeat, 1, &[(BearMeat, 1)], S::Furnace, Food),
+        recipe(SmokedMeat, 1, &[(RawFish, 1)], S::Furnace, Food),
+        recipe(BakedPotato, 1, &[(Potato, 1)], S::Furnace, Food),
     ]
 };
+
+impl Recipe {
+    /// How long the work takes.
+    pub fn seconds(&self) -> f32 {
+        match self.out {
+            Block::Planks | Block::Stick => 1.5,
+            Block::Torch => 2.0,
+            Block::Workbench | Block::Glass | Block::BakedPotato => 3.0,
+            Block::CopperIngot | Block::IronIngot => 4.0,
+            Block::Anvil => 7.0,
+            _ => 5.0,
+        }
+    }
+}
 
 /// The recipe that makes `block`.
 pub fn recipe_for(block: Block) -> Option<usize> {
@@ -111,6 +137,9 @@ pub fn where_found(block: Block) -> &'static str {
         Block::CoalOre => "Caves and cliffs. Needs a pick",
         Block::CopperOre => "Shallow caves. Needs a stone pick",
         Block::IronOre => "Deeper caves. Needs a copper pick",
+        Block::Sand => "Deserts and shores",
+        Block::Porkchop | Block::Beef | Block::BearMeat | Block::RawFish => "Hunt animals",
+        Block::Cotton | Block::Potato => "Grow it. Seed hides in tall grass",
         _ => "Craft it",
     }
 }
@@ -209,7 +238,9 @@ mod tests {
     /// Every ingredient can be had: found in the world or made from what can.
     #[test]
     fn everything_can_be_reached_from_bare_hands() {
-        let mut have = vec![Block::Wood];
+        // Dug by hand, hunted or grown.
+        use Block::{BearMeat, Beef, Cotton, Porkchop, Potato, RawFish, Sand, Wood};
+        let mut have = vec![Wood, Sand, Porkchop, Beef, BearMeat, RawFish, Cotton, Potato];
         let mut stations = vec![Station::Hand];
         let mut pick = 0;
         for _ in 0..RECIPES.len() {

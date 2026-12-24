@@ -8,7 +8,7 @@ use crate::game::sky;
 use crate::graphics::scene;
 use crate::world::block::Block;
 
-pub const USAGE: &str = "usage: stratavale [--seed N] [--distance 3..24] [--sounds FOLDER]
+pub const USAGE: &str = "usage: stratavale [--seed N] [--distance 3..24] [--sounds FOLDER] [--bench]
                   [--screenshot FILE.png [--camera X,Y,Z] [--yaw DEG] [--pitch DEG] [--lamp] [--time 0..1] [--weather NAME] [--demo] [--view back|front] [--ui NAME]
                   [--hold ITEM] [--warmth -1..1] [--swim] [--day N] [--shadows 0..4]]";
 
@@ -17,6 +17,8 @@ pub struct Options {
     /// View radius in chunks.
     pub distance: i32,
     pub screenshot: Option<PathBuf>,
+    /// Time frames instead of playing.
+    pub bench: bool,
     pub camera: Option<Vec3>,
     pub yaw: f32,
     pub pitch: f32,
@@ -46,6 +48,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> 
         seed: 1337,
         distance: 10,
         screenshot: None,
+        bench: false,
         camera: None,
         yaw: 0.0,
         pitch: -15.0,
@@ -63,6 +66,10 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> 
         shadows: None,
     };
     while let Some(flag) = args.next() {
+        if flag == "--bench" {
+            options.bench = true;
+            continue;
+        }
         if flag == "--demo" {
             options.demo = true;
             continue;

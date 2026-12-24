@@ -13,6 +13,12 @@ use crate::ui::UiVertex;
 use crate::world::chunk::{ChunkPos, HEIGHT, SIZE};
 use crate::world::mesher::{ChunkMesh, MeshData, Vertex};
 
+mod gpu;
+mod math;
+
+use gpu::*;
+use math::*;
+
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// (map size, half width covered, filter taps, filter radius in texels) for
@@ -40,7 +46,7 @@ struct Globals {
     weather: [f32; 4],
     /// xyz = held torch, w = on.
     torch: [f32; 4],
-    /// x = moon phase 0..1.
+    /// x = moon phase 0..1, y = season, 0 summer to 3 snow.
     moon: [f32; 4],
 }
 
@@ -82,7 +88,22 @@ struct GpuMesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
+    /// The leading indices whose faces have no holes.
+    opaque: u32,
 }
+
+/// The shadow map drawn last, and what it was drawn for.
+#[derive(Clone, Copy)]
+struct ShadowCache {
+    matrix: Mat4,
+    eye: Vec3,
+    light: Vec3,
+    /// Frames it has been used.
+    age: u32,
+}
+
+/// Frames a shadow map is kept while nothing moves; leaves still sway in it.
+const SHADOW_FRAMES: u32 = 4;
 
 #[derive(Default)]
 struct GpuChunk {
@@ -107,6 +128,8 @@ struct Layouts {
 
 struct Pipelines {
     shadow: wgpu::RenderPipeline,
+    shadow_solid: wgpu::RenderPipeline,
+    cutout: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
     water: wgpu::RenderPipeline,
@@ -128,6 +151,8 @@ pub struct Renderer {
     shadow_layout: wgpu::BindGroupLayout,
     compare_sampler: wgpu::Sampler,
     shadow_quality: i32,
+    /// None when the map has to be drawn again.
+    shadow_cache: Option<ShadowCache>,
     shadow_group: wgpu::BindGroup,
     post_uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
@@ -136,233 +161,6 @@ pub struct Renderer {
     targets: Targets,
     size: (u32, u32),
     chunks: HashMap<ChunkPos, GpuChunk>,
-}
-
-/// Six planes (xyz = inward normal, w = offset) from a view-projection matrix.
-fn frustum_planes(m: Mat4) -> [Vec4; 6] {
-    let [r0, r1, r2, r3] = [m.row(0), m.row(1), m.row(2), m.row(3)];
-    [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2]
-}
-
-/// False only when the box lies entirely outside one plane.
-fn box_visible(planes: &[Vec4; 6], min: Vec3, max: Vec3) -> bool {
-    planes.iter().all(|p| {
-        let farthest = Vec3::new(
-            if p.x >= 0.0 { max.x } else { min.x },
-            if p.y >= 0.0 { max.y } else { min.y },
-            if p.z >= 0.0 { max.z } else { min.z },
-        );
-        p.truncate().dot(farthest) + p.w >= 0.0
-    })
-}
-
-fn projection(fov_degrees: f32, aspect: f32, far: f32) -> Mat4 {
-    glam::camera::rh::proj::directx::perspective(fov_degrees.to_radians(), aspect, 0.05, far)
-}
-
-fn view_projection(view: &View, aspect: f32) -> Mat4 {
-    let far = ((view.radius + 3) * SIZE) as f32 + HEIGHT as f32;
-    projection(view.fov, aspect, far) * glam::camera::rh::view::look_to_mat4(view.eye, view.direction, Vec3::Y)
-}
-
-/// The sun's orthographic view of the area around the viewer. It moves in
-/// whole shadow texels so edges do not crawl while walking.
-fn light_view_projection(eye: Vec3, light: Vec3, size: u32, reach: f32) -> Mat4 {
-    let look = glam::camera::rh::view::look_to_mat4(eye + light * 220.0, -light, Vec3::Z);
-    let r = reach;
-    let ortho = glam::camera::rh::proj::directx::orthographic(-r, r, -r, r, 1.0, 440.0);
-    let matrix = ortho * look;
-    let half = size as f32 / 2.0;
-    let origin = matrix.project_point3(Vec3::ZERO) * half;
-    let snap = (origin.round() - origin) / half;
-    Mat4::from_translation(Vec3::new(snap.x, snap.y, 0.0)) * matrix
-}
-
-/// The twelve edges of a block, slightly enlarged so they stay visible.
-fn outline_edges(cell: IVec3) -> [[f32; 3]; 24] {
-    let lo = cell.as_vec3() - Vec3::splat(0.003);
-    let corner = |i: usize| {
-        let pick = |bit: usize, v: f32| v + if i & bit != 0 { 1.006 } else { 0.0 };
-        [pick(1, lo.x), pick(2, lo.y), pick(4, lo.z)]
-    };
-    const EDGES: [(usize, usize); 12] =
-        [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)];
-    std::array::from_fn(|i| {
-        let (a, b) = EDGES[i / 2];
-        corner(if i % 2 == 0 { a } else { b })
-    })
-}
-
-fn upload(device: &wgpu::Device, mesh: &MeshData) -> Option<GpuMesh> {
-    if mesh.indices.is_empty() {
-        return None;
-    }
-    let buffer = |contents: &[u8], usage| {
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage })
-    };
-    Some(GpuMesh {
-        vertices: buffer(bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX),
-        indices: buffer(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
-        count: mesh.indices.len() as u32,
-    })
-}
-
-fn texture(
-    device: &wgpu::Device,
-    width: u32,
-    height: u32,
-    format: wgpu::TextureFormat,
-    usage: wgpu::TextureUsages,
-) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    })
-}
-
-fn entry(binding: u32, visibility: wgpu::ShaderStages, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None }
-}
-
-const UNIFORM: wgpu::BindingType = wgpu::BindingType::Buffer {
-    ty: wgpu::BufferBindingType::Uniform,
-    has_dynamic_offset: false,
-    min_binding_size: None,
-};
-
-fn sampled(sample_type: wgpu::TextureSampleType) -> wgpu::BindingType {
-    wgpu::BindingType::Texture { sample_type, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }
-}
-
-const FILTERED: wgpu::TextureSampleType = wgpu::TextureSampleType::Float { filterable: true };
-
-fn group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    resources: &[wgpu::BindingResource],
-) -> wgpu::BindGroup {
-    let entries: Vec<wgpu::BindGroupEntry> = resources
-        .iter()
-        .enumerate()
-        .map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource: resource.clone() })
-        .collect();
-    device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
-}
-
-fn create_targets(
-    device: &wgpu::Device,
-    layouts: &Layouts,
-    sampler: &wgpu::Sampler,
-    post_uniform: &wgpu::Buffer,
-    width: u32,
-    height: u32,
-) -> Targets {
-    use wgpu::TextureUsages as U;
-    let scene = texture(device, width, height, SCENE_FORMAT, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC);
-    let scene_copy = texture(device, width, height, SCENE_FORMAT, U::TEXTURE_BINDING | U::COPY_DST);
-    let depth = texture(device, width, height, DEPTH_FORMAT, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING)
-        .create_view(&Default::default());
-    let scene_view = scene.create_view(&Default::default());
-    let copy_view = scene_copy.create_view(&Default::default());
-    let water_group = group(
-        device,
-        &layouts.water,
-        &[
-            wgpu::BindingResource::TextureView(&copy_view),
-            wgpu::BindingResource::Sampler(sampler),
-            wgpu::BindingResource::TextureView(&depth),
-        ],
-    );
-    let post_group = group(
-        device,
-        &layouts.post,
-        &[
-            wgpu::BindingResource::TextureView(&scene_view),
-            wgpu::BindingResource::Sampler(sampler),
-            post_uniform.as_entire_binding(),
-        ],
-    );
-    Targets { scene, scene_view, scene_copy, depth, water_group, post_group }
-}
-
-/// The depth texture the sun draws into, and how shaders read it.
-fn shadow_target(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    sampler: &wgpu::Sampler,
-    size: u32,
-) -> (wgpu::TextureView, wgpu::BindGroup) {
-    use wgpu::TextureUsages as U;
-    let view = texture(device, size, size, DEPTH_FORMAT, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING)
-        .create_view(&Default::default());
-    let resources = [wgpu::BindingResource::TextureView(&view), wgpu::BindingResource::Sampler(sampler)];
-    let group = group(device, layout, &resources);
-    (view, group)
-}
-
-/// How one pipeline differs from the others.
-struct Recipe<'a> {
-    vs: &'a str,
-    fs: Option<&'a str>,
-    layouts: &'a [&'a wgpu::BindGroupLayout],
-    buffer: Option<wgpu::VertexBufferLayout<'a>>,
-    target: wgpu::TextureFormat,
-    blend: Option<wgpu::BlendState>,
-    cull: Option<wgpu::Face>,
-    /// (write depth, comparison); None for passes without a depth buffer.
-    depth: Option<(bool, wgpu::CompareFunction)>,
-    topology: wgpu::PrimitiveTopology,
-    bias: wgpu::DepthBiasState,
-}
-
-fn build(device: &wgpu::Device, shader: &wgpu::ShaderModule, recipe: Recipe) -> wgpu::RenderPipeline {
-    let groups: Vec<Option<&wgpu::BindGroupLayout>> = recipe.layouts.iter().map(|&l| Some(l)).collect();
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: None,
-        bind_group_layouts: &groups,
-        immediate_size: 0,
-    });
-    let targets = [Some(wgpu::ColorTargetState {
-        format: recipe.target,
-        blend: recipe.blend,
-        write_mask: wgpu::ColorWrites::ALL,
-    })];
-    let buffers: Vec<Option<wgpu::VertexBufferLayout>> = recipe.buffer.into_iter().map(Some).collect();
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(recipe.vs),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some(recipe.vs),
-            compilation_options: Default::default(),
-            buffers: &buffers,
-        },
-        primitive: wgpu::PrimitiveState { cull_mode: recipe.cull, topology: recipe.topology, ..Default::default() },
-        depth_stencil: recipe.depth.map(|(write, compare)| wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(write),
-            depth_compare: Some(compare),
-            stencil: Default::default(),
-            bias: recipe.bias,
-        }),
-        multisample: Default::default(),
-        fragment: recipe.fs.map(|fs| wgpu::FragmentState {
-            module: shader,
-            entry_point: Some(fs),
-            compilation_options: Default::default(),
-            // The shadow map has no colour buffer.
-            targets: if recipe.vs == "vs_shadow" { &[] } else { &targets },
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
 }
 
 impl Renderer {
@@ -389,7 +187,7 @@ impl Renderer {
 
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, width: u32, height: u32) -> Self {
         use wgpu::ShaderStages as Stage;
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let shader = device.create_shader_module(wgpu::include_wgsl!("../shader.wgsl"));
         let uniform_buffer = |size: usize| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
@@ -481,6 +279,18 @@ impl Renderer {
                     ..plain()
                 },
             ),
+            shadow_solid: build(
+                &device,
+                &shader,
+                Recipe {
+                    vs: "vs_shadow",
+                    layouts: &[&globals_layout],
+                    buffer: chunk_buffer(),
+                    depth: Some((true, Less)),
+                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.5, clamp: 0.0 },
+                    ..plain()
+                },
+            ),
             sky: build(
                 &device,
                 &shader,
@@ -493,6 +303,18 @@ impl Renderer {
                 },
             ),
             solid: build(
+                &device,
+                &shader,
+                Recipe {
+                    fs: Some("fs_solid"),
+                    layouts: &[&globals_layout, &shadow_layout],
+                    buffer: chunk_buffer(),
+                    cull: Some(wgpu::Face::Back),
+                    depth: Some((true, Less)),
+                    ..plain()
+                },
+            ),
+            cutout: build(
                 &device,
                 &shader,
                 Recipe {
@@ -586,6 +408,7 @@ impl Renderer {
             shadow_layout,
             compare_sampler,
             shadow_quality: 3,
+            shadow_cache: None,
             shadow_group,
             post_uniform,
             sampler,
@@ -606,6 +429,7 @@ impl Renderer {
     pub fn set_shadow_quality(&mut self, quality: i32) {
         if quality != self.shadow_quality {
             self.shadow_quality = quality;
+            self.shadow_cache = None;
             let size = SHADOWS[quality as usize].0;
             (self.shadow_view, self.shadow_group) =
                 shadow_target(&self.device, &self.shadow_layout, &self.compare_sampler, size);
@@ -615,14 +439,23 @@ impl Renderer {
     pub fn set_chunk(&mut self, pos: ChunkPos, mesh: &ChunkMesh) {
         let chunk = GpuChunk { solid: upload(&self.device, &mesh.solid), water: upload(&self.device, &mesh.water) };
         self.chunks.insert(pos, chunk);
+        self.shadow_cache = None;
     }
 
     pub fn remove_chunk(&mut self, pos: ChunkPos) {
         self.chunks.remove(&pos);
+        self.shadow_cache = None;
+    }
+
+    /// Triangles in all the chunks that are loaded.
+    pub fn triangles(&self) -> u64 {
+        let meshes = self.chunks.values().flat_map(|c| [&c.solid, &c.water]);
+        meshes.flatten().map(|m| u64::from(m.count) / 3).sum()
     }
 
     pub fn clear_chunks(&mut self) {
         self.chunks.clear();
+        self.shadow_cache = None;
     }
 
     /// Chunks inside a view volume, nearest to `from` first.
@@ -641,12 +474,26 @@ impl Renderer {
         found.into_iter().map(|(_, c)| c).collect()
     }
 
-    fn write_globals(&self, frame: &Frame) -> (Mat4, Mat4) {
+    /// The light's view of the world, and whether its map must be redrawn.
+    fn shadow_view(&mut self, eye: Vec3, light: Vec3) -> (Mat4, bool) {
+        // Close enough: a couple of blocks of walking, a quarter degree of sun.
+        let usable =
+            |c: &ShadowCache| c.age < SHADOW_FRAMES && c.eye.distance(eye) < 2.0 && c.light.dot(light) > 0.99999;
+        if let Some(cache) = self.shadow_cache.as_mut().filter(|c| usable(c)) {
+            cache.age += 1;
+            return (cache.matrix, false);
+        }
+        let (size, spread, ..) = SHADOWS[self.shadow_quality as usize];
+        let matrix = light_view_projection(eye, light, size, spread);
+        self.shadow_cache = Some(ShadowCache { matrix, eye, light, age: 1 });
+        (matrix, true)
+    }
+
+    fn write_globals(&self, frame: &Frame, light_view_proj: Mat4) -> Mat4 {
         let (view, sky) = (&frame.view, &frame.sky);
         let aspect = self.size.0 as f32 / self.size.1 as f32;
         let view_proj = view_projection(view, aspect);
-        let (size, spread, taps, radius) = SHADOWS[view.shadows as usize];
-        let light_view_proj = light_view_projection(view.eye, sky.light_direction, size, spread);
+        let (_, _, taps, radius) = SHADOWS[view.shadows as usize];
         let reach = (view.radius * SIZE) as f32 * (1.0 - sky.thickness);
         let flag = |on: bool| on as u32 as f32;
         let vec = |v: Vec3, w: f32| v.extend(w).to_array();
@@ -665,7 +512,7 @@ impl Renderer {
             fog: [reach * 0.65, reach * 0.95, self.size.0 as f32, self.size.1 as f32],
             weather: [sky.snow_cover, sky.wind, radius, taps as f32],
             torch: view.torch.map_or([0.0; 4], |p| vec(p, 1.0)),
-            moon: [sky.moon_phase, 0.0, 0.0, 0.0],
+            moon: [sky.moon_phase, sky.season, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         // The hand lives in camera space, so it needs only the lens.
@@ -678,12 +525,13 @@ impl Renderer {
         let flare = if ahead { view.flare } else { 0.0 };
         let post = [view.time, flag(view.underwater), view.heat, 0.0, at[0], at[1], flare, aspect];
         self.queue.write_buffer(&self.post_uniform, 0, bytemuck::cast_slice(&post));
-        (view_proj, light_view_proj)
+        view_proj
     }
 
     /// Draws a frame into `target` and returns how many chunks were drawn.
-    pub fn render(&self, target: &wgpu::TextureView, frame: &Frame) -> usize {
-        let (view_proj, light_view_proj) = self.write_globals(frame);
+    pub fn render(&mut self, target: &wgpu::TextureView, frame: &Frame) -> usize {
+        let (light_view_proj, redraw_shadows) = self.shadow_view(frame.view.eye, frame.sky.light_direction);
+        let view_proj = self.write_globals(frame, light_view_proj);
         let visible = self.visible(view_proj, frame.view.eye);
 
         let buffer = |contents: &[u8]| {
@@ -735,10 +583,16 @@ impl Renderer {
                 multiview_mask: None,
             })
         }
-        fn draw(pass: &mut wgpu::RenderPass, mesh: &GpuMesh) {
+        fn draw_part(pass: &mut wgpu::RenderPass, mesh: &GpuMesh, part: std::ops::Range<u32>) {
+            if part.is_empty() {
+                return;
+            }
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.count, 0, 0..1);
+            pass.draw_indexed(part, 0, 0..1);
+        }
+        fn draw(pass: &mut wgpu::RenderPass, mesh: &GpuMesh) {
+            draw_part(pass, mesh, 0..mesh.count);
         }
 
         let p = &self.pipelines;
@@ -746,12 +600,17 @@ impl Renderer {
         let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
         let mut encoder = self.device.create_command_encoder(&Default::default());
 
-        if frame.view.shadows > 0 {
+        if frame.view.shadows > 0 && redraw_shadows {
             let mut pass = begin(&mut encoder, &[], Some(depth(&self.shadow_view, true)));
-            pass.set_pipeline(&p.shadow);
             pass.set_bind_group(0, &self.globals_group, &[]);
-            for mesh in self.visible(light_view_proj, frame.view.eye).iter().filter_map(|c| c.solid.as_ref()) {
-                draw(&mut pass, mesh);
+            let casters = self.visible(light_view_proj, frame.view.eye);
+            pass.set_pipeline(&p.shadow_solid);
+            for mesh in casters.iter().filter_map(|c| c.solid.as_ref()) {
+                draw_part(&mut pass, mesh, 0..mesh.opaque);
+            }
+            pass.set_pipeline(&p.shadow);
+            for mesh in casters.iter().filter_map(|c| c.solid.as_ref()) {
+                draw_part(&mut pass, mesh, mesh.opaque..mesh.count);
             }
         }
         {
@@ -759,10 +618,14 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_group, &[]);
             pass.set_pipeline(&p.sky);
             pass.draw(0..3, 0..1);
-            pass.set_pipeline(&p.solid);
             pass.set_bind_group(1, &self.shadow_group, &[]);
+            pass.set_pipeline(&p.solid);
             for mesh in visible.iter().filter_map(|c| c.solid.as_ref()) {
-                draw(&mut pass, mesh);
+                draw_part(&mut pass, mesh, 0..mesh.opaque);
+            }
+            pass.set_pipeline(&p.cutout);
+            for mesh in visible.iter().filter_map(|c| c.solid.as_ref()) {
+                draw_part(&mut pass, mesh, mesh.opaque..mesh.count);
             }
             if let Some(buffer) = &entities {
                 pass.set_pipeline(&p.hand);
@@ -814,40 +677,5 @@ impl Renderer {
         }
         self.queue.submit([encoder.finish()]);
         visible.len()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frustum_keeps_what_is_ahead_and_drops_what_is_behind() {
-        let view = View {
-            eye: Vec3::new(0.0, 60.0, 0.0),
-            direction: Vec3::X,
-            underwater: false,
-            headlamp: false,
-            time: 0.0,
-            radius: 8,
-            fov: 75.0,
-            shadows: 3,
-            clouds: true,
-            torch: None,
-            flare: 0.0,
-            heat: 0.0,
-        };
-        let planes = frustum_planes(view_projection(&view, 16.0 / 9.0));
-        let visible = |x: f32| box_visible(&planes, Vec3::new(x, 0.0, -8.0), Vec3::new(x + 16.0, 128.0, 8.0));
-        assert!(visible(32.0));
-        assert!(!visible(-64.0));
-    }
-
-    #[test]
-    fn the_shadow_map_covers_the_viewer() {
-        let eye = Vec3::new(1234.5, 64.0, -987.25);
-        let matrix = light_view_projection(eye, Vec3::new(0.3, 0.9, 0.3).normalize(), 2048, 72.0);
-        let p = matrix.project_point3(eye);
-        assert!(p.x.abs() < 0.01 && p.y.abs() < 0.01 && (0.0..1.0).contains(&p.z), "{p}");
     }
 }

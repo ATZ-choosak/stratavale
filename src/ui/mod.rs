@@ -142,6 +142,8 @@ pub enum Action {
     /// Keep the shown recipe on screen, or stop.
     Pin,
     Achievements,
+    /// Creative: jump to the next season.
+    NextSeason,
 }
 
 #[derive(Clone, Copy, Debug)]

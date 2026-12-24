@@ -103,7 +103,9 @@ impl Canvas {
             let weather = format!("Weather: {}", state.weather.name());
             self.menu_button(row, &weather, Action::ToggleWeather);
             self.menu_button(row + 1, &format!("Time: {}", state.time_name), Action::SkipTime);
-            row += 2;
+            let season = format!("Season: {}", state.session.air.season().name());
+            self.menu_button(row + 2, &season, Action::NextSeason);
+            row += 3;
         }
         self.menu_button(row, "Achievements", Action::Achievements);
         self.menu_button(row + 1, "Save and quit to title", Action::SaveAndQuit);

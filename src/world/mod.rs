@@ -13,7 +13,7 @@ use std::thread;
 
 use glam::{IVec3, Vec3};
 
-use crate::world::block::Block;
+use crate::world::block::{Block, Crop};
 use crate::world::chunk::{Chunk, ChunkPos, HEIGHT, SIZE};
 use crate::world::mesher::{ChunkMesh, Neighborhood};
 use crate::world::worldgen::WorldGen;
@@ -59,7 +59,13 @@ pub struct World {
 
 /// Whether `block` can stand on `below`.
 pub fn supported(block: Block, below: Block) -> bool {
-    if block.is_plant() { below.supports_plants() } else { below.is_solid() }
+    match block.crop() {
+        // Mushrooms take to plain earth too.
+        Some((Crop::Mushroom, _)) => matches!(below, Block::Farmland | Block::Dirt),
+        Some(_) => below == Block::Farmland,
+        None if block.is_plant() => below.supports_plants(),
+        None => below.is_solid(),
+    }
 }
 
 pub fn chunk_of(pos: Vec3) -> ChunkPos {
