@@ -1,0 +1,3 @@
+newmtl fur_coat
+Kd 1 1 1
+map_Kd fur_coat.png

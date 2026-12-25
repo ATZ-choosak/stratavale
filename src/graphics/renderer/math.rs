@@ -67,6 +67,8 @@ mod tests {
             eye: Vec3::new(0.0, 60.0, 0.0),
             direction: Vec3::X,
             underwater: false,
+            sight: 40.0,
+            masked: false,
             headlamp: false,
             time: 0.0,
             radius: 8,

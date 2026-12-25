@@ -30,7 +30,7 @@ pub struct Bounty {
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Market {
     /// Units each village has taken of each thing lately.
-    pub sold: HashMap<((i32, i32), u8), u32>,
+    pub sold: HashMap<((i32, i32), u16), u32>,
     /// Jobs done, by village, day and place on the board.
     pub done: HashSet<((i32, i32), u32, usize)>,
     /// The day raiders last got into each colony.
@@ -49,7 +49,7 @@ impl Market {
 }
 
 /// "230 blocks north-east".
-fn bearing(from: Vec3, place: IVec3) -> String {
+pub(super) fn bearing(from: Vec3, place: IVec3) -> String {
     let to = place.as_vec3() - from;
     // Summer's sun rises toward +x, and +z is south.
     let turn = (to.x.atan2(-to.z) / std::f32::consts::TAU * 8.0).round() as i32;
@@ -66,6 +66,11 @@ impl Session {
     /// Keeps the villagers going and notes where the nearest villages are.
     pub(super) fn live_villages(&mut self, dt: f32, terrain: &impl Terrain) {
         let at = self.player.position;
+        if let Some(colony) = &self.colony {
+            self.folk.keep_settlers(colony, terrain, at, self.air.daylight < 0.3);
+        } else {
+            self.folk.keep_nobody();
+        }
         self.folk.update(dt, terrain, at, self.air.daylight);
         if self.market_day != Some(self.air.day) {
             if self.market_day.is_some() {
@@ -79,6 +84,7 @@ impl Session {
             return;
         }
         self.compass_wait = 1.0;
+        self.look_below(terrain);
         let mut near = terrain.villages(at.x as i32, at.z as i32, HEARSAY);
         let far = |v: &Village| (v.centre.as_vec3() - at).with_y(0.0).length_squared();
         near.sort_by(|a, b| far(a).total_cmp(&far(b)));
@@ -124,10 +130,20 @@ impl Session {
             .folk
             .list
             .iter()
-            .filter_map(|p| p.hit(eye, look).map(|d| (d, p.role, p.village)))
+            .filter_map(|p| p.hit(eye, look).map(|d| (d, p.role, p.village, p.settler)))
             .filter(|&(d, ..)| d < wall.min(REACH))
             .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, role, village)) = person {
+        if let Some((.., Some(index))) = person {
+            if let Some(board) = self.colony.as_ref().map(|c| c.board) {
+                if let Some(s) = self.colony.as_ref().and_then(|c| c.settlers.get(index)) {
+                    let how = if s.hungry > 0 { "We are going without" } else { "All is well" };
+                    self.say(format!("\"{how}\""));
+                }
+                self.open_colony(board, terrain);
+            }
+            return true;
+        }
+        if let Some((_, role, village, _)) = person {
             let dark = self.air.daylight < 0.3;
             if dark && role != Role::Neighbour {
                 self.say("\"Come back in the morning\"".into());
@@ -150,7 +166,7 @@ impl Session {
                 let bounty = self.bounty(&village, terrain);
                 self.open_stall(Trading { village, role: None, bounty });
             }
-            None => self.say("No work is posted out here".into()),
+            None => self.open_colony(hit.block, terrain),
         }
         true
     }
@@ -214,7 +230,7 @@ impl Session {
             return false;
         }
         let count = stack.count.min(LOT);
-        let key = (village.cell, stack.block as u8);
+        let key = (village.cell, stack.block as u16);
         let share = trade::takes(role, stack.block, village.speciality);
         for _ in 0..count {
             let sold = self.market.sold.entry(key).or_default();

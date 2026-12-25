@@ -4,10 +4,11 @@
 use glam::{IVec3, Vec3};
 
 use super::Terrain;
+use super::colony::{Colony, Job};
 use super::mobs::ray_box;
 use super::walk;
 use crate::noise::hash;
-use crate::world::village::{self, HOUSES, STALLS, Village};
+use crate::world::village::{self, HOUSES, STALLS, Setting, Speciality, Village};
 
 /// How near the player must be for a village to be lived in, and how far
 /// away for it to be forgotten.
@@ -66,6 +67,8 @@ pub struct Villager {
     /// Angle of the walk and how much the legs swing.
     pub stride: f32,
     pub gait: f32,
+    /// Their place on the colony's roll, for the player's own people.
+    pub settler: Option<usize>,
     /// Lying in their own bed.
     pub asleep: bool,
     /// The foot of that bed and the way to the pillow.
@@ -128,6 +131,7 @@ impl Folk {
                 yaw: 0.0,
                 stride: 0.0,
                 gait: 0.0,
+                settler: None,
                 asleep: false,
                 bed: (village.centre + foot, ahead),
                 post,
@@ -135,6 +139,61 @@ impl Folk {
                 target: post,
                 way: Vec::new(),
                 bound_for: post,
+                wait: 0.0,
+                stuck: 0.0,
+                opened: None,
+            });
+        }
+    }
+
+    pub fn keep_nobody(&mut self) {
+        self.list.retain(|p| p.settler.is_none());
+    }
+
+    /// Has the colony's people about while the player is near its board.
+    pub fn keep_settlers(&mut self, colony: &Colony, terrain: &impl Terrain, player: Vec3, night: bool) {
+        let board = colony.board;
+        let far = (board.as_vec3() - player).with_y(0.0).length();
+        if far > WAKE || !terrain.loaded(board) {
+            if far > SLEEP {
+                self.keep_nobody();
+            }
+            return;
+        }
+        let wanted = |s: &super::colony::Settler| (s.bed, trade_of(s.job));
+        let here = self.list.iter().filter(|p| p.settler.is_some()).map(|p| (p.bed.0, p.role));
+        if here.eq(colony.settlers.iter().map(wanted)) {
+            return;
+        }
+        self.keep_nobody();
+        let village = Village {
+            cell: (i32::MIN, 1),
+            centre: board - IVec3::Y,
+            speciality: Speciality::Farming,
+            setting: Setting::Open,
+        };
+        for (i, settler) in colony.settlers.iter().enumerate() {
+            // A bed gone or out of sight is put right by the next look over.
+            let quarter = terrain.block(settler.bed).bed_state().map_or(0, |b| b.0);
+            let ahead = [IVec3::X, IVec3::Z, IVec3::NEG_X, IVec3::NEG_Z][usize::from(quarter % 4)];
+            let beside = floor_by(settler.bed, ahead, terrain).as_vec3() + Vec3::new(0.5, 0.0, 0.5);
+            let post = floor_by(board, IVec3::ZERO, terrain).as_vec3() + Vec3::new(0.5, 0.0, 0.5);
+            let start = if night { beside } else { post };
+            self.list.push(Villager {
+                role: trade_of(settler.job),
+                village,
+                position: start,
+                yaw: 0.0,
+                stride: 0.0,
+                gait: 0.0,
+                settler: Some(i),
+                asleep: night,
+                bed: (settler.bed, ahead),
+                post,
+                beside,
+                target: start,
+                way: Vec::new(),
+                bound_for: start,
                 wait: 0.0,
                 stuck: 0.0,
                 opened: None,
@@ -188,6 +247,13 @@ impl Folk {
             }
             if night {
                 person.target = person.beside;
+            } else if person.settler.is_some() {
+                // About the yard, not far from the board.
+                if person.wait <= 0.0 || person.target == person.beside {
+                    person.wait = 4.0 + c * 7.0;
+                    let spot = ((a * 9.0) as i32 - 4, (b * 9.0) as i32 - 4);
+                    person.target = stand(&person.village, spot);
+                }
             } else if person.role != Role::Neighbour {
                 person.target = person.post;
             } else if person.wait <= 0.0 || person.target == person.beside {
@@ -245,6 +311,31 @@ impl Folk {
             }
         }
     }
+}
+
+/// The look of someone by the work they do.
+fn trade_of(job: Job) -> Role {
+    match job {
+        Job::Farmer => Role::Seeds,
+        Job::Hunter => Role::Outfitter,
+        Job::Miner => Role::Builder,
+        Job::Cook => Role::Greens,
+        Job::Crafter => Role::Engineer,
+    }
+}
+
+/// A cell to stand in next to a bed or board, or the one above it.
+fn floor_by(at: IVec3, along: IVec3, terrain: &impl Terrain) -> IVec3 {
+    let open = |p: IVec3| {
+        !terrain.block(p).is_solid()
+            && !terrain.block(p + IVec3::Y).is_solid()
+            && terrain.block(p - IVec3::Y).is_solid()
+    };
+    [at, at + along]
+        .into_iter()
+        .flat_map(|p| [IVec3::X, IVec3::Z, IVec3::NEG_X, IVec3::NEG_Z].map(|side| p + side))
+        .find(|&p| open(p))
+        .unwrap_or(at + IVec3::Y)
 }
 
 fn collides(position: Vec3, terrain: &impl Terrain) -> bool {

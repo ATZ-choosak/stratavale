@@ -81,8 +81,8 @@ You can switch mode from the pause menu.
 
 - Grass tufts and flowers grow on grassland. Leaves are see-through, and
   leaves and plants move in the wind, more strongly in rain and storms.
-- Pigs, cows and deer live on grass, rabbits on grass and snow, fish in water,
-  and bears on snow. A bear is calm until you hit it, then it bites back
+- Pigs, cows and deer live on grass, rabbits on grass and snow, and bears on
+  snow. The sea has animals of its own (see Under the sea). A bear is calm until you hit it, then it bites back
   (survival only).
 - In survival, gauges in the lower left show health, food and, under water, breath.
 
@@ -116,10 +116,37 @@ instead). A chest with anything in it cannot be broken.
 In survival a checklist leads through the first steps (turn it off under
 Settings), and achievements are listed in the pause menu.
 
+## Under the sea
+
+The ocean floor has coral reefs, kelp forests, meadows of sea grass, glowing
+polyps and clams with a pearl inside. Old worlds get them too;
+what you built or dug stays as it was.
+
+- **Animals:** shoals of reef fish and blue tangs, angelfish, seahorses,
+  turtles, jellyfish (they sting), rays, dolphins that leap, whales, and sharks,
+  which come for swimmers within 7 blocks.
+- **Diving:** with your head under, you swim where you look. Space rises, Shift
+  sinks.
+- **The sunken kingdom:** towns lie on the deep floor. Out at sea, by boat or
+  swimming, you are told which way the nearest lights are, up to 220 blocks
+  off. The palace is a glass dome full of air; swim up through the pool in the
+  middle of its floor. Its chest holds treasure once.
+- **Sea people** live round the towns. Right click one with a pearl in your
+  pack to trade it. They cannot be hurt.
+
+Diving gear works as long as you carry it:
+
+| Gear | Made from | Does |
+| --- | --- | --- |
+| Diving mask | 2 glass, 1 hide, 1 rope | Clear view, nearly twice as far |
+| Air tank | 6 copper, 2 iron (anvil) | Air lasts 150 seconds instead of 10 |
+| Flippers | 3 hide, 2 rope | Swim 45% faster |
+| Diving suit | 5 hide, 4 cotton, 2 rope | Water does not chill you; bites and stings do half |
+
 ## Spawn eggs
 
 Creative has an **Eggs** tab with one egg for every animal. Right click with it
-to hatch the animal where you point (a fish egg goes into water). Animals are
+to hatch the animal where you point (eggs of sea animals go into water). Animals are
 still not saved, and wander off when you travel far.
 
 ## Hunting
@@ -174,6 +201,47 @@ the pause menu always says.
 
 Coins are only a number; they take no room. There is no reputation or bounty
 yet, so nobody minds what you take or break.
+
+## Balloon
+
+Make one at an assembly bench from 24 canvas, 8 rope and 2 lumen, set it down
+with the right button and right click to climb in.
+
+| Key | Does |
+| --- | --- |
+| Space | Climb |
+| Shift | Sink; once down, a fresh press gets out |
+| W S A D | Drive and turn while in the air |
+
+The burner takes coal from your pack or the basket's 9 slots (Shift and right
+click to load it): one piece lasts 45 seconds aloft, half that while climbing.
+Without coal the balloon settles down softly. From the air, colonies within 320
+blocks are called out with their direction.
+
+## Your own colony
+
+Make a job board (6 planks and 2 sticks at a workbench), set it down away from
+the other colonies and right click it.
+
+- **Room:** a bed within 20 blocks of the board, under a roof with a lamp near
+  it, that is not your own.
+- **Food:** 3 pieces for each mouth, the newcomer's included, in chests within
+  16 blocks of the board.
+- **Each day** everyone eats one piece of food and burns one unit of fire (two
+  in the snow season). Coal and logs give 4 units, planks 1. Someone who goes
+  without does no work, and leaves after 3 days.
+- **Work** goes into the same chests, wherever you are:
+
+| Job | From | Brings in each day |
+| --- | --- | --- |
+| Farmer | camp | Crops from up to 16 planted cells; nothing in the snow |
+| Hunter | camp | Meat, and a hide every other day |
+| Miner | village (3 people) | Coal, stone, and copper or iron ore |
+| Cook | village | Smokes meat and bakes potatoes |
+| Crafter | township (6 people) | Smelts ore, or saws planks |
+
+A township also gets half as much again done. Up to 10 people live in one
+colony, and you can have one colony. Breaking its board breaks it up.
 
 ## Bandit camps
 
@@ -371,8 +439,7 @@ cargo run --release -- --sounds sounds-preview
 
 ## Not yet included
 
-Colonists, village reputation and bounties,
-bandits, beds, tool wear, multiplayer and wall torches. Animals and dropped items are not
+Village reputation and blueprints, tool wear, multiplayer and wall torches. Animals and dropped items are not
 saved.
 
 ## Code
@@ -392,8 +459,9 @@ Tests: `cargo test --release`
 
 ## Textures
 
-Every block face and item icon is its own 16x16 PNG under `assets/textures`
-(`blocks` and `items`). Paint over one and restart the game. A missing or
+Every block face is its own 16x16 PNG under `assets/textures/blocks`, and the
+flowers and grass under `items`. The icons of everything else are taken from
+its model or block faces when the game starts, so they always match. Paint over one and restart the game. A missing or
 wrong-sized file falls back to the built-in picture. To write out any that are
 missing, without overwriting yours:
 
@@ -407,7 +475,7 @@ Water, lava and particles are still drawn by code.
 
 Everything with a shape of its own is under `assets/models` as an OBJ file, an
 MTL file and a PNG with its UV layout: tools and items (`items`), bows, muskets
-and arrows (`weapons`), carts and boats (`vehicles`), the player and arms
+and arrows (`weapons`), carts and boats (`vehicles`), the player, arms and worn diving gear
 (`player`), animals (`mobs`), and chests, torches, cactus and crops
 (`blocks`). Edit them in Blender or Blockbench, or just paint the PNG, then
 restart the game; nothing needs compiling.

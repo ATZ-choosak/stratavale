@@ -464,6 +464,8 @@ pub fn sources() -> Vec<(String, Describe)> {
             list.push(held(Box::new(move |rig| meat(rig, one, block))));
         } else if block.is_material() {
             list.push(held(Box::new(move |rig| material(rig, one, block))));
+        } else if block.is_goods() && !block.is_vehicle() && block != Block::Arrow {
+            list.push(held(Box::new(move |rig| goods::good(rig, block))));
         }
     }
     list.push(("items/torch".to_string(), Box::new(move |rig| torch(rig, one))));
@@ -474,6 +476,9 @@ pub fn sources() -> Vec<(String, Describe)> {
     list.push(("blocks/chest".to_string(), Box::new(chest)));
     list.push(("blocks/door".to_string(), Box::new(door)));
     list.push(("blocks/bed".to_string(), Box::new(bed)));
+    for block in Block::ITEMS.into_iter().filter(|b| b.is_sea_life()) {
+        list.push((block_model(block), Box::new(move |rig| sealife::sea_life(rig, block))));
+    }
     for block in Block::ITEMS.into_iter().filter(|b| b.is_part()).chain([Block::LiftPost]) {
         list.push((block_model(block), Box::new(move |rig| part(rig, block))));
     }

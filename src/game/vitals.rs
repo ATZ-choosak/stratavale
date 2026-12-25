@@ -50,6 +50,9 @@ impl Default for Vitals {
     }
 }
 
+/// How many times longer a breath lasts out of an air tank.
+const TANK_LASTS: f32 = 15.0;
+
 impl Vitals {
     pub fn dead(&self) -> bool {
         self.health <= 0.0
@@ -65,7 +68,7 @@ impl Vitals {
         self.since_hurt = 0.0;
     }
 
-    pub fn update(&mut self, dt: f32, fallen: f32, in_lava: bool, head_underwater: bool) {
+    pub fn update(&mut self, dt: f32, fallen: f32, in_lava: bool, head_underwater: bool, tank: bool) {
         self.since_hurt += dt;
 
         // The first three blocks of a fall are free.
@@ -85,7 +88,7 @@ impl Vitals {
         }
 
         if head_underwater {
-            self.air = (self.air - dt).max(0.0);
+            self.air = (self.air - if tank { dt / TANK_LASTS } else { dt }).max(0.0);
             if self.air == 0.0 {
                 self.drown_timer += dt;
                 if self.drown_timer >= 1.0 {

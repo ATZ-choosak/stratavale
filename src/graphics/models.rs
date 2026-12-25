@@ -3,6 +3,7 @@
 
 use glam::{IVec3, Mat4, Vec3};
 
+use crate::game::Gear;
 use crate::game::bandits::Bandit;
 use crate::game::folk::{Role, Villager};
 use crate::game::mobs::{Kind, LEG_SWING, Mob};
@@ -10,6 +11,8 @@ use crate::graphics::fx::{self, FxVertex};
 use crate::graphics::model::{self, Describe, Rig};
 use crate::noise;
 use crate::world::block::Block;
+
+mod sea;
 
 const EYE: [u8; 3] = [28, 24, 30];
 const WHITE: [u8; 3] = [240, 240, 244];
@@ -96,7 +99,16 @@ pub fn all() -> Vec<(String, Describe)> {
         flying: false,
         swim: 0.0,
         stroke: 0.0,
+        gear: Gear { mask: true, tank: true, fins: true, suit: true },
     };
+    list.push((
+        "player/diving".to_string(),
+        Box::new(move |rig| {
+            // Only to find where things go; none of the body is kept.
+            let limbs = model::unseen(|rig| body(rig, &standing));
+            sea::gear(rig, &limbs, standing.gear);
+        }),
+    ));
     list.push((
         "player/body".to_string(),
         Box::new(move |rig| {
@@ -155,6 +167,7 @@ pub fn sleeper(out: &mut Vec<FxVertex>, foot: IVec3, ahead: Vec3, light: Vec3) {
         flying: false,
         swim: 0.0,
         stroke: 0.0,
+        gear: Gear::default(),
     };
     let first = out.len();
     player(out, &figure, light);
@@ -275,6 +288,11 @@ fn animal(rig: &mut Rig, mob: &Mob, time: f32) {
     let base = Mat4::from_translation(mob.position + Vec3::Y * (half * 0.65 * fall - sink))
         * Mat4::from_rotation_y(-mob.yaw)
         * Mat4::from_rotation_x(fall * std::f32::consts::FRAC_PI_2);
+    if mob.kind.is_swimmer() && mob.kind != Kind::Fish {
+        let middle = Mat4::from_translation(Vec3::Y * mob.kind.size().1 / 2.0);
+        let tilted = base * middle * Mat4::from_rotation_z(mob.head_pitch) * middle.inverse();
+        return sea::swimmer(&mut Builder { rig }, mob, tilted, time);
+    }
 
     let mut b = Builder { rig };
     let breath = (time * 2.0 + mob.position.x).sin() * 0.008;
@@ -522,10 +540,12 @@ fn animal(rig: &mut Rig, mob: &Mob, time: f32) {
                 b.plain(side_fin, [-0.04, 0.0, side * 0.035], [0.08, 0.02, 0.07], [250, 206, 120]);
             }
         }
+        _ => {}
     }
 }
 
 /// How the player's body is posed.
+#[derive(Clone, Copy)]
 pub struct Figure {
     pub position: Vec3,
     pub yaw: f32,
@@ -541,20 +561,23 @@ pub struct Figure {
     /// How far into the swimming pose, and where in the stroke.
     pub swim: f32,
     pub stroke: f32,
+    pub gear: Gear,
 }
 
 /// The whole player, for the third-person views.
 pub fn player(out: &mut Vec<FxVertex>, f: &Figure, light: Vec3) {
     let light = if f.hurt > 0.3 { light * Vec3::new(1.5, 0.5, 0.5) } else { light };
-    let mut hand = None;
-    model::draw(out, "player/body", light, |rig| hand = Some(body(rig, f)));
-    if let (Some(at), Some(block)) = (hand, f.held) {
-        fx::held_item(out, at, 0.13, light, block);
+    let mut limbs = None;
+    model::draw(out, "player/body", light, |rig| limbs = Some(body(rig, f)));
+    let Some(limbs) = limbs else { return };
+    model::draw(out, "player/diving", light, |rig| sea::gear(rig, &limbs, f.gear));
+    if let Some(block) = f.held {
+        fx::held_item(out, limbs.hand, 0.13, light, block);
     }
 }
 
-/// Places the parts of the body and returns where the right hand is.
-fn body(rig: &mut Rig, f: &Figure) -> Mat4 {
+/// Places the parts of the body and returns where they are.
+fn body(rig: &mut Rig, f: &Figure) -> sea::Limbs {
     const SHIRT: [u8; 3] = [42, 118, 120];
     const CUFF: [u8; 3] = [232, 164, 64];
     const SKIN: [u8; 3] = [204, 150, 114];
@@ -562,6 +585,7 @@ fn body(rig: &mut Rig, f: &Figure) -> Mat4 {
     const TROUSERS: [u8; 3] = [58, 62, 92];
     const BOOTS: [u8; 3] = [78, 56, 44];
     let mut hand = Mat4::IDENTITY;
+    let (mut legs, mut arms) = (Vec::new(), Vec::new());
     // Swimming tips the body forward about its middle, level with the water.
     let lean = -f.swim * (1.25 - f.pitch.clamp(-0.6, 0.6) * 0.8);
     let middle = Vec3::new(0.0, 0.9, 0.0);
@@ -577,6 +601,7 @@ fn body(rig: &mut Rig, f: &Figure) -> Mat4 {
     let hover = if f.flying { 0.12 } else { 0.0 };
     for (name, z, angle) in [("leg_right", 0.13, step - hover), ("leg_left", -0.13, -step - hover * 1.6)] {
         b.leg(name, base, [0.0, 0.72, z], angle, [0.22, 0.72, 0.23], TROUSERS, BOOTS);
+        legs.push(base * Mat4::from_translation(Vec3::new(0.0, 0.72, z)) * Mat4::from_rotation_z(angle));
     }
     b.rig.joint("torso", base);
     b.part(base, [0.0, 1.06, 0.0], [0.26, 0.68, 0.5], |p| {
@@ -603,6 +628,7 @@ fn body(rig: &mut Rig, f: &Figure) -> Mat4 {
             * Mat4::from_translation(Vec3::new(0.0, 1.34, side * 0.35))
             * Mat4::from_rotation_x(-side * spread)
             * Mat4::from_rotation_z(angle);
+        arms.push(shoulder);
         b.rig.joint(if right { "arm_right" } else { "arm_left" }, shoulder);
         b.plain(shoulder, [0.0, -0.17, 0.0], [0.19, 0.42, 0.19], SHIRT);
         b.plain(shoulder, [0.0, -0.38, 0.0], [0.205, 0.06, 0.205], CUFF);
@@ -625,7 +651,7 @@ fn body(rig: &mut Rig, f: &Figure) -> Mat4 {
         b.eye(head, 0.212, 0.22, side * 0.1);
     }
     b.plain(head, [0.213, 0.11, 0.0], [0.012, 0.025, 0.11], [150, 90, 80]);
-    hand
+    sea::Limbs { hand, torso: base, head, legs: [legs[0], legs[1]], arms: [arms[0], arms[1]] }
 }
 
 #[cfg(test)]

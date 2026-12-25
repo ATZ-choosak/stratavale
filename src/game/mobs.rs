@@ -1,5 +1,5 @@
-//! Animals: pigs, cows, deer and rabbits on grass, fish in water, and bears
-//! and rabbits on snow. They wander near the player and are not saved.
+//! Animals: pigs, cows, deer and rabbits on grass, bears and rabbits on snow,
+//! and all that swims in the sea. They wander near the player and are not saved.
 
 use glam::{IVec3, Vec3};
 
@@ -18,6 +18,10 @@ const SPAWN_FAR: f32 = 48.0;
 const DESPAWN: f32 = 72.0;
 const BLOW: f32 = 4.0;
 const BEAR_BITE: f32 = 4.0;
+const SHARK_BITE: f32 = 4.0;
+const STING: f32 = 1.0;
+/// How near a swimmer must come for a shark to take an interest.
+const SHARK_SENSE: f32 = 7.0;
 /// Length of the fall-over before a dead animal vanishes.
 pub const DEATH_SECONDS: f32 = 1.4;
 /// Furthest a leg swings from upright, in radians.
@@ -36,10 +40,84 @@ pub enum Kind {
     Bear,
     Deer,
     Rabbit,
+    ReefFish,
+    Tang,
+    Angelfish,
+    Seahorse,
+    Turtle,
+    Jellyfish,
+    Ray,
+    Dolphin,
+    Shark,
+    Whale,
+    /// One of the sea people, who trade for pearls.
+    Merfolk,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [Kind::Pig, Kind::Cow, Kind::Fish, Kind::Bear, Kind::Deer, Kind::Rabbit];
+    /// Numbered in saved worlds, so new ones go at the end.
+    pub const ALL: [Kind; 17] = [
+        Kind::Pig,
+        Kind::Cow,
+        Kind::Fish,
+        Kind::Bear,
+        Kind::Deer,
+        Kind::Rabbit,
+        Kind::ReefFish,
+        Kind::Tang,
+        Kind::Angelfish,
+        Kind::Seahorse,
+        Kind::Turtle,
+        Kind::Jellyfish,
+        Kind::Ray,
+        Kind::Dolphin,
+        Kind::Shark,
+        Kind::Whale,
+        Kind::Merfolk,
+    ];
+
+    /// Lives in the water and cannot leave it.
+    pub fn is_swimmer(self) -> bool {
+        !matches!(self, Kind::Pig | Kind::Cow | Kind::Bear | Kind::Deer | Kind::Rabbit)
+    }
+
+    /// Keeps to a shoal of its own kind, and how many come at once.
+    fn shoal(self) -> usize {
+        match self {
+            Kind::ReefFish => 6,
+            Kind::Tang => 5,
+            Kind::Fish | Kind::Jellyfish => 3,
+            Kind::Angelfish | Kind::Dolphin => 2,
+            _ => 1,
+        }
+    }
+
+    /// The least depth of water it lives in, and the highest it swims above
+    /// the bottom.
+    fn waters(self) -> (i32, f32) {
+        match self {
+            Kind::ReefFish | Kind::Tang | Kind::Angelfish => (4, 5.0),
+            Kind::Seahorse => (3, 1.5),
+            Kind::Turtle => (5, 20.0),
+            Kind::Jellyfish => (8, 20.0),
+            Kind::Ray => (6, 3.0),
+            Kind::Dolphin => (9, 40.0),
+            Kind::Shark => (11, 12.0),
+            Kind::Whale => (15, 40.0),
+            Kind::Merfolk => (8, 5.0),
+            _ => (2, 40.0),
+        }
+    }
+
+    /// How fast it can turn, in radians a second.
+    fn agility(self) -> f32 {
+        match self {
+            Kind::Whale => 0.5,
+            Kind::Turtle | Kind::Ray => 1.1,
+            Kind::Shark | Kind::Dolphin => 2.0,
+            _ => 3.0,
+        }
+    }
 
     /// The animal that hatches from `egg`.
     pub fn of_egg(egg: Block) -> Option<Kind> {
@@ -50,6 +128,16 @@ impl Kind {
             Block::FishEgg => Some(Kind::Fish),
             Block::DeerEgg => Some(Kind::Deer),
             Block::RabbitEgg => Some(Kind::Rabbit),
+            Block::ReefFishEgg => Some(Kind::ReefFish),
+            Block::TangEgg => Some(Kind::Tang),
+            Block::AngelfishEgg => Some(Kind::Angelfish),
+            Block::SeahorseEgg => Some(Kind::Seahorse),
+            Block::TurtleEgg => Some(Kind::Turtle),
+            Block::JellyfishEgg => Some(Kind::Jellyfish),
+            Block::RayEgg => Some(Kind::Ray),
+            Block::DolphinEgg => Some(Kind::Dolphin),
+            Block::SharkEgg => Some(Kind::Shark),
+            Block::WhaleEgg => Some(Kind::Whale),
             _ => None,
         }
     }
@@ -63,6 +151,17 @@ impl Kind {
             Kind::Bear => (0.6, 1.35),
             Kind::Deer => (0.4, 1.3),
             Kind::Rabbit => (0.22, 0.45),
+            Kind::ReefFish => (0.14, 0.25),
+            Kind::Tang => (0.18, 0.32),
+            Kind::Angelfish => (0.18, 0.5),
+            Kind::Seahorse => (0.15, 0.6),
+            Kind::Turtle => (0.45, 0.4),
+            Kind::Jellyfish => (0.26, 0.9),
+            Kind::Ray => (0.6, 0.25),
+            Kind::Dolphin => (0.45, 0.65),
+            Kind::Shark => (0.55, 0.8),
+            Kind::Whale => (1.2, 1.85),
+            Kind::Merfolk => (0.3, 1.5),
         }
     }
 
@@ -71,18 +170,23 @@ impl Kind {
             Kind::Pig => 0.32,
             Kind::Cow => 0.52,
             Kind::Bear => 0.5,
-            Kind::Fish => 0.2,
             Kind::Deer => 0.62,
             Kind::Rabbit => 0.14,
+            // Swimmers have none.
+            _ => 0.2,
         }
     }
 
     fn health(self) -> f32 {
         match self {
             Kind::Pig | Kind::Cow => 10.0,
-            Kind::Fish | Kind::Rabbit => 3.0,
+            Kind::Fish | Kind::Rabbit | Kind::ReefFish | Kind::Tang | Kind::Angelfish | Kind::Seahorse => 3.0,
+            Kind::Jellyfish => 5.0,
             Kind::Bear => 30.0,
-            Kind::Deer => 12.0,
+            Kind::Deer | Kind::Ray => 12.0,
+            Kind::Turtle | Kind::Dolphin | Kind::Merfolk => 16.0,
+            Kind::Shark => 24.0,
+            Kind::Whale => 60.0,
         }
     }
 
@@ -94,6 +198,16 @@ impl Kind {
             Kind::Bear => 1.6,
             Kind::Deer => 1.6,
             Kind::Rabbit => 1.5,
+            Kind::ReefFish => 1.5,
+            Kind::Tang => 1.7,
+            Kind::Angelfish | Kind::Merfolk => 0.9,
+            Kind::Seahorse => 0.25,
+            Kind::Jellyfish => 0.2,
+            Kind::Turtle => 0.9,
+            Kind::Ray => 1.3,
+            Kind::Dolphin => 3.0,
+            Kind::Shark => 1.7,
+            Kind::Whale => 1.1,
         }
     }
 
@@ -102,6 +216,7 @@ impl Kind {
         match self {
             Kind::Deer => 3.6,
             Kind::Rabbit => 3.4,
+            Kind::Whale | Kind::Jellyfish => 1.3,
             _ => 2.2,
         }
     }
@@ -111,6 +226,8 @@ impl Kind {
         match self {
             Kind::Deer => 1.0,
             Kind::Rabbit => 0.7,
+            // Small fish dart off from right in front of a diver.
+            Kind::ReefFish | Kind::Tang | Kind::Angelfish => 0.22,
             _ => 0.0,
         }
     }
@@ -129,7 +246,15 @@ impl Kind {
             Kind::Pig | Kind::Cow => 5,
             Kind::Fish => 10,
             Kind::Bear | Kind::Deer => 3,
-            Kind::Rabbit => 4,
+            Kind::Rabbit | Kind::Seahorse => 4,
+            Kind::ReefFish => 18,
+            Kind::Tang => 12,
+            Kind::Angelfish => 6,
+            Kind::Jellyfish => 9,
+            Kind::Dolphin => 4,
+            Kind::Merfolk => 5,
+            Kind::Turtle | Kind::Ray | Kind::Shark => 2,
+            Kind::Whale => 1,
         }
     }
 
@@ -138,10 +263,14 @@ impl Kind {
         match self {
             Kind::Pig => (Block::Porkchop, 3),
             Kind::Cow => (Block::Beef, 3),
-            Kind::Fish => (Block::RawFish, 1),
+            Kind::Jellyfish => (Block::GlowPolyp, 1),
+            Kind::Merfolk => (Block::Pearl, 1),
+            Kind::Shark | Kind::Dolphin | Kind::Ray | Kind::Turtle => (Block::RawFish, 3),
+            Kind::Whale => (Block::RawFish, 8),
             Kind::Bear => (Block::BearMeat, 3),
             Kind::Deer => (Block::Venison, 3),
             Kind::Rabbit => (Block::RabbitMeat, 1),
+            _ => (Block::RawFish, 1),
         }
     }
 
@@ -154,6 +283,17 @@ impl Kind {
             Kind::Bear => [236, 238, 232],
             Kind::Deer => [166, 118, 76],
             Kind::Rabbit => [176, 160, 140],
+            Kind::ReefFish => [126, 70, 196],
+            Kind::Tang => [44, 108, 232],
+            Kind::Angelfish => [250, 226, 130],
+            Kind::Seahorse => [246, 168, 70],
+            Kind::Turtle => [112, 150, 92],
+            Kind::Jellyfish => [238, 160, 230],
+            Kind::Ray => [58, 78, 104],
+            Kind::Dolphin => [92, 124, 150],
+            Kind::Shark => [106, 122, 136],
+            Kind::Whale => [52, 74, 100],
+            Kind::Merfolk => [48, 158, 150],
         }
     }
 }
@@ -189,6 +329,8 @@ pub struct Mob {
     harm_wait: f32,
     /// Highest point since last standing, for fall damage.
     fall_peak: f32,
+    /// The height a swimmer is making for.
+    level: f32,
 }
 
 impl Mob {
@@ -216,6 +358,7 @@ impl Mob {
             on_ground: false,
             harm_wait: 0.0,
             fall_peak: position.y,
+            level: position.y,
         }
     }
 
@@ -254,9 +397,21 @@ fn spot(kind: Kind, x: i32, z: i32, terrain: &impl Terrain) -> Option<Vec3> {
     let biome = terrain.biome(x, z)?;
     let block = |y: i32| terrain.block(IVec3::new(x, y, z));
     let centre = |y: i32| Vec3::new(x as f32 + 0.5, y as f32, z as f32 + 0.5);
-    if kind == Kind::Fish {
-        let y = SEA_LEVEL - 1;
-        return (block(y).is_water() && block(y - 1).is_water()).then(|| centre(y - 1));
+    if kind.is_swimmer() {
+        let (deep, above) = kind.waters();
+        let sea = biome == Biome::Ocean || kind == Kind::Fish;
+        let top = SEA_LEVEL - 1;
+        if !sea || !(top - deep..=top).all(|y| block(y).is_water()) {
+            return None;
+        }
+        if kind == Kind::Merfolk && !terrain.holds(x, z, 24).iter().any(|h| h.covers(x, z, -4)) {
+            return None;
+        }
+        // Somewhere between the bottom and as high as it goes.
+        let bottom = (1..top).rev().find(|&y| !block(y).is_water())? + 1;
+        let room = (top - 1 - bottom).min(above as i32).max(1) as u64;
+        let at = centre(bottom + (noise::hash(0xF15, x, 0, z) % room) as i32);
+        return (!collides(kind, at, terrain)).then_some(at);
     }
     let ground = (1..HEIGHT - 3).rev().find(|&y| {
         let b = block(y);
@@ -313,7 +468,7 @@ impl Mobs {
     }
 
     fn spawn(&mut self, player: Vec3, terrain: &impl Terrain) {
-        for _ in 0..12 {
+        for _ in 0..24 {
             let kind = Kind::ALL[(self.roll() * Kind::ALL.len() as f32) as usize % Kind::ALL.len()];
             if self.list.iter().filter(|m| m.kind == kind).count() >= kind.limit() {
                 continue;
@@ -331,12 +486,35 @@ impl Mobs {
                 continue;
             }
             if let Some(at) = spot(kind, x, z, terrain) {
-                let mut mob = Mob::new(kind, at);
-                mob.yaw = self.roll() * std::f32::consts::TAU;
-                mob.heading = mob.yaw;
-                self.list.push(mob);
+                let yaw = self.roll() * std::f32::consts::TAU;
+                // The rest of a shoal comes along with the first.
+                for i in 0..kind.shoal() {
+                    let around = i as f32 * 2.4;
+                    let off = Vec3::new(around.cos(), (i % 3) as f32 * 0.4, around.sin()) * (i as f32).sqrt() * 0.7;
+                    if i > 0 && (collides(kind, at + off, terrain) || !water_at(at + off + Vec3::Y, terrain)) {
+                        continue;
+                    }
+                    let mut mob = Mob::new(kind, at + off);
+                    mob.yaw = yaw;
+                    mob.heading = yaw;
+                    self.list.push(mob);
+                }
             }
         }
+    }
+
+    /// Where the nearest of the same shoal is heading, and how high.
+    fn leader(&self, index: usize) -> Option<(f32, f32)> {
+        let me = &self.list[index];
+        self.list
+            .iter()
+            .enumerate()
+            .filter(|(i, m)| *i != index && m.kind == me.kind && m.position.distance_squared(me.position) < 100.0)
+            .min_by(|a, b| {
+                let far = |m: &Mob| m.position.distance_squared(me.position);
+                far(a.1).total_cmp(&far(b.1))
+            })
+            .map(|(_, m)| (m.heading, m.level))
     }
 
     /// Moves every animal and returns the damage done to the player.
@@ -355,6 +533,10 @@ impl Mobs {
         let mut damage = 0.0;
         for i in 0..self.list.len() {
             let [turn, choice, time, look] = std::array::from_fn(|_| self.roll());
+            // Fish of a shoal turn together.
+            let follow = (self.list[i].think <= dt && self.list[i].kind.shoal() > 1 && choice < 0.75)
+                .then(|| self.leader(i))
+                .flatten();
             let mob = &mut self.list[i];
             if !terrain.loaded(mob.position.floor().as_ivec3()) {
                 continue;
@@ -367,7 +549,7 @@ impl Mobs {
             mob.harm_wait = (mob.harm_wait - dt).max(0.0);
             if let Some(age) = &mut mob.dying {
                 *age += dt;
-                if mob.kind != Kind::Fish {
+                if !mob.kind.is_swimmer() {
                     walk(mob, 0.0, dt, terrain);
                 }
                 continue;
@@ -384,16 +566,22 @@ impl Mobs {
             }
 
             // About one call every quarter of a minute from each animal.
-            if mob.kind != Kind::Fish && choice < dt / 15.0 {
+            let speaks = !mob.kind.is_swimmer() || matches!(mob.kind, Kind::Dolphin | Kind::Whale);
+            if speaks && choice < dt / 15.0 {
                 self.calls.push((mob.kind, mob.position));
             }
             mob.think -= dt;
             if mob.think <= 0.0 {
                 mob.think = 2.0 + time * 3.5;
-                mob.moving = mob.kind == Kind::Fish || choice < 0.55;
+                mob.moving = mob.kind.is_swimmer() || choice < 0.55;
                 if mob.moving {
                     mob.heading = turn * std::f32::consts::TAU;
                     mob.glance = (0.0, 0.0);
+                    if mob.kind.is_swimmer() {
+                        mob.level = mob.position.y + (look - 0.5) * 7.0;
+                        (mob.heading, mob.level) = follow.unwrap_or((mob.heading, mob.level));
+                        roam(mob, choice, terrain);
+                    }
                 } else {
                     // Standing still: look about, or put the head down to graze.
                     let graze = mob.kind != Kind::Bear && look < 0.5;
@@ -411,21 +599,40 @@ impl Mobs {
                 mob.glance = (0.0, 0.0);
                 speed = mob.kind.speed() * mob.kind.bolt();
             }
+            let diver = survival && water_at(player + Vec3::Y * 0.9, terrain);
+            match mob.kind {
+                // Sharks come for a swimmer who strays close, and give up at the shore.
+                Kind::Shark if !diver => mob.angry = 0.0,
+                Kind::Shark if away.length() < SHARK_SENSE && mob.scared == 0.0 => mob.angry = mob.angry.max(4.0),
+                Kind::Jellyfish if diver && mob.bite_wait <= 0.0 && away.with_y(away.y * 0.5).length() < 0.9 => {
+                    mob.bite_wait = 1.5;
+                    damage += STING;
+                }
+                _ => {}
+            }
             if mob.angry > 0.0 && survival {
                 mob.heading = (-away.z).atan2(-away.x);
                 mob.glance = (0.0, 0.0);
+                mob.level = player.y + 0.5;
                 let close = away.x.hypot(away.z) < 1.7 && away.y.abs() < 2.0;
                 speed = if close { 0.0 } else { 3.6 };
                 if close && mob.bite_wait <= 0.0 {
                     mob.bite_wait = 1.2;
-                    damage += BEAR_BITE;
+                    if mob.kind == Kind::Shark {
+                        // One pass, then it circles round before the next.
+                        damage += SHARK_BITE;
+                        mob.angry = 0.0;
+                        mob.scared = 3.5;
+                    } else {
+                        damage += BEAR_BITE;
+                    }
                 }
             }
 
             let ease = (dt * 6.0).min(1.0);
             mob.head_yaw += (mob.glance.0 - mob.head_yaw) * ease * 0.6;
             mob.head_pitch += (mob.glance.1 - mob.head_pitch) * ease * 0.6;
-            if mob.kind == Kind::Fish {
+            if mob.kind.is_swimmer() {
                 swim(mob, speed, dt, terrain);
             } else {
                 walk(mob, speed, dt, terrain);
@@ -476,7 +683,7 @@ impl Mobs {
             return false;
         }
         self.calls.push((mob.kind, mob.position));
-        if mob.kind == Kind::Bear {
+        if matches!(mob.kind, Kind::Bear | Kind::Shark) {
             mob.angry = 10.0;
         } else {
             mob.scared = mob.scared.max(4.0);
@@ -484,14 +691,17 @@ impl Mobs {
         let push = (mob.position - from).with_y(0.0).normalize_or_zero();
         mob.velocity = (push * 5.0 + Vec3::Y * 4.0) * shove;
         mob.on_ground = false;
-        wound(mob, damage);
+        // The sea people are gone before a blow lands.
+        if mob.kind != Kind::Merfolk {
+            wound(mob, damage);
+        }
         mob.dying.is_some()
     }
 
     /// Startles everything on land within `reach` of a noise for a while.
     pub fn startle(&mut self, at: Vec3, reach: f32, seconds: f32) {
         for mob in &mut self.list {
-            if mob.kind != Kind::Fish && mob.angry == 0.0 && mob.position.distance(at) < reach {
+            if !mob.kind.is_swimmer() && mob.angry == 0.0 && mob.position.distance(at) < reach {
                 mob.scared = mob.scared.max(seconds);
             }
         }
@@ -508,7 +718,7 @@ impl Mobs {
 fn suffer(mob: &mut Mob, terrain: &impl Terrain) -> f32 {
     let (half, height) = mob.kind.size();
     let cell = |up: f32| terrain.block((mob.position + Vec3::Y * up).floor().as_ivec3());
-    let soft = cell(0.1).is_liquid() || mob.kind == Kind::Fish;
+    let soft = cell(0.1).is_liquid() || mob.kind.is_swimmer();
     let mut fallen = 0.0;
     if soft || mob.on_ground {
         fallen = if soft { 0.0 } else { mob.fall_peak - mob.position.y };
@@ -523,7 +733,9 @@ fn suffer(mob: &mut Mob, terrain: &impl Terrain) -> f32 {
             4.0
         } else if cell(height * 0.8).is_opaque() {
             2.0
-        } else if (mob.kind == Kind::Fish && !cell(0.15).is_water()) || pricked(terrain, mob.position, half, height) {
+        } else if (mob.kind.is_swimmer() && mob.on_ground && !cell(0.15).is_water())
+            || pricked(terrain, mob.position, half, height)
+        {
             1.0
         } else {
             0.0
@@ -642,30 +854,80 @@ fn walk(mob: &mut Mob, speed: f32, dt: f32, terrain: &impl Terrain) {
     mob.walk += if wet { dt * 3.5 } else { moved * std::f32::consts::PI / step };
 }
 
+/// Settles where a swimmer goes next: the height it chose is kept within its
+/// waters, the sea people stay by their town and dolphins leap.
+fn roam(mob: &mut Mob, choice: f32, terrain: &impl Terrain) {
+    let at = mob.position.floor().as_ivec3();
+    let bottom = (1..=at.y).rev().find(|&y| !terrain.block(at.with_y(y)).is_water()).map_or(0, |y| y + 1) as f32;
+    let top = SEA_LEVEL as f32 - 0.4 - mob.kind.size().1;
+    let highest = (bottom + mob.kind.waters().1).min(top);
+    mob.level = mob.level.clamp(bottom + 0.2, highest.max(bottom + 0.2));
+    if mob.kind == Kind::Merfolk
+        && let Some(hold) = terrain.holds(at.x, at.z, 40).first()
+    {
+        let home = hold.centre - at;
+        if home.x.abs().max(home.z.abs()) > 14 {
+            mob.heading = (home.z as f32).atan2(home.x as f32);
+        }
+    }
+    if mob.kind == Kind::Dolphin {
+        if mob.position.y > top - 1.5 && choice < 0.45 {
+            mob.velocity = mob.forward() * 5.0 + Vec3::Y * 8.5;
+        } else if choice > 0.6 {
+            mob.level = top;
+        }
+    }
+}
+
 fn swim(mob: &mut Mob, speed: f32, dt: f32, terrain: &impl Terrain) {
     mob.walk += (speed * 4.0 + 3.0) * dt;
-    if !water_at(mob.position + Vec3::Y * 0.15, terrain) {
-        // Stranded or thrown clear: drop back.
-        mob.velocity.y -= GRAVITY * dt;
-        let next = mob.position + Vec3::Y * mob.velocity.y * dt;
-        if collides(mob.kind, next, terrain) {
-            mob.velocity.y = 3.0;
-        } else {
+    mob.on_ground = false;
+    let lean = |mob: &mut Mob, rise: f32, along: f32| mob.glance.1 = rise.atan2(along.max(0.4)).clamp(-0.9, 0.9);
+    if !water_at(mob.position + Vec3::Y * 0.15, terrain) || mob.velocity.y > 0.5 {
+        // Leaping, stranded or thrown clear: drop back.
+        mob.velocity.y -= GRAVITY * 0.7 * dt;
+        let rise = mob.velocity.y;
+        lean(mob, rise, mob.velocity.with_y(0.0).length());
+        let next = mob.position + mob.velocity * dt;
+        if !collides(mob.kind, next, terrain) {
             mob.position = next;
+        } else {
+            mob.on_ground = mob.velocity.y < 0.0;
+            mob.velocity = Vec3::Y * if mob.on_ground { 3.0 } else { 0.0 };
         }
         return;
     }
     mob.velocity = Vec3::ZERO;
-    let off = steer(mob, 3.0, dt);
-    let rise = (mob.walk * 0.21).sin() * 0.3;
-    let next = mob.position + (mob.forward() * speed * off.cos().max(0.2) + Vec3::Y * rise) * dt;
-    let nose = next + mob.forward() * 0.6 + Vec3::Y * 0.15;
+    let hurried = if mob.scared > 0.0 || mob.angry > 0.0 { 1.8 } else { 1.0 };
+    let off = steer(mob, (mob.kind.agility() * hurried).min(6.0), dt);
+    let bob = (mob.walk * 0.21).sin() * 0.12;
+    let climb = ((mob.level - mob.position.y) * 0.6).clamp(-0.6, 0.6) * (speed * 0.8).max(0.4);
+    let along = speed * off.cos().max(0.2);
+    // Upright ones do not tip.
+    if !matches!(mob.kind, Kind::Seahorse | Kind::Jellyfish | Kind::Merfolk) {
+        lean(mob, climb, along);
+    }
+    let (half, height) = mob.kind.size();
+    let mut next = mob.position + (mob.forward() * along + Vec3::Y * (climb + bob)) * dt;
+    // Never with its back out of the water, unless there is none deeper.
+    if next.y > mob.position.y && !water_at(next + Vec3::Y * (height + 0.1), terrain) {
+        next.y = mob.position.y;
+    }
+    let nose = next + mob.forward() * (half + 0.4) + Vec3::Y * 0.15;
     if water_at(nose, terrain) && !collides(mob.kind, next, terrain) {
         mob.position = next;
-    } else if mob.avoid_wait == 0.0 {
+        return;
+    }
+    // Rise or sink in place, to get over what is in the way.
+    let upright = mob.position.with_y(next.y);
+    if !collides(mob.kind, upright, terrain) {
+        mob.position = upright;
+    }
+    if mob.avoid_wait == 0.0 {
         // Pick one new way and finish turning before choosing again.
         mob.avoid_wait = 1.2;
         mob.heading = mob.yaw + 2.4;
+        mob.level += 1.5;
         mob.think = mob.think.max(1.5);
     }
 }
@@ -722,14 +984,63 @@ mod tests {
                 assert!(mobs.list.iter().any(|m| m.kind == kind), "{biome:?} has no {kind:?}");
             }
             for m in &mobs.list {
-                assert!(land.contains(&m.kind) || m.kind == Kind::Fish, "{:?} in {biome:?}", m.kind);
+                assert!(land.contains(&m.kind) || m.kind.is_swimmer(), "{:?} in {biome:?}", m.kind);
                 // Fish stay in water; the rest do not sink into the ground.
-                if m.kind == Kind::Fish {
+                if m.kind.is_swimmer() {
                     assert!(m.position.x < 0.0 && m.position.y < 52.0, "{}", m.position);
                 } else {
                     assert!(m.position.y >= 40.0, "{:?} {}", m.kind, m.position);
                 }
             }
+        }
+    }
+
+    /// Open sea forty deep.
+    struct Sea;
+
+    impl Terrain for Sea {
+        fn block(&self, p: IVec3) -> Block {
+            match p.y {
+                ..25 => Block::Gravel,
+                25..=SEA_LEVEL => Block::Water,
+                _ => Block::Air,
+            }
+        }
+
+        fn set_blocks(&mut self, _: &[(IVec3, Block)]) -> usize {
+            0
+        }
+
+        fn biome(&self, _: i32, _: i32) -> Option<Biome> {
+            Some(Biome::Ocean)
+        }
+    }
+
+    #[test]
+    fn the_sea_fills_with_life_that_stays_in_it() {
+        let player = Vec3::new(0.0, 55.0, 0.0);
+        let mut mobs = Mobs::default();
+        let mut leapt = false;
+        for _ in 0..90 * 30 {
+            mobs.update(1.0 / 30.0, &Sea, player, true);
+            leapt |= mobs.list.iter().any(|m| m.kind == Kind::Dolphin && m.position.y > SEA_LEVEL as f32 + 1.0);
+        }
+        for kind in Kind::ALL.into_iter().filter(|k| k.is_swimmer() && *k != Kind::Merfolk) {
+            assert!(mobs.list.iter().any(|m| m.kind == kind), "no {kind:?}");
+        }
+        assert!(leapt, "dolphins never leapt");
+        assert!(mobs.died.is_empty(), "{:?} died", mobs.died);
+        assert!(mobs.list.iter().all(|m| m.position.y >= 25.0 && m.position.y < 60.0));
+    }
+
+    #[test]
+    fn sharks_bite_swimmers_but_not_people_ashore() {
+        for (height, bitten) in [(40.0, true), (52.0, false)] {
+            let mut mobs = Mobs { spawn_wait: 1e9, ..Default::default() };
+            mobs.list.push(Mob::new(Kind::Shark, Vec3::new(5.0, 40.0, 0.0)));
+            let player = Vec3::new(0.0, height, 0.0);
+            let harm: f32 = (0..240).map(|_| mobs.update(1.0 / 30.0, &Sea, player, true)).sum();
+            assert_eq!(harm > 0.0, bitten, "at {height}");
         }
     }
 

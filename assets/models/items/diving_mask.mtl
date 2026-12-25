@@ -1,0 +1,3 @@
+newmtl diving_mask
+Kd 1 1 1
+map_Kd diving_mask.png

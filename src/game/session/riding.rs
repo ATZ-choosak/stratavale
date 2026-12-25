@@ -1,5 +1,6 @@
 //! Building, driving, loading and mending carts and boats.
 
+use super::village;
 use super::*;
 use crate::game::terrain::raycast_until;
 use crate::game::vehicles::{self, Craft, FODDER_REACH, FUEL_SECONDS, SplashKind, Vehicle};
@@ -10,6 +11,10 @@ const HITCH_REACH: f32 = 6.0;
 const PATCH: f32 = 6.0;
 /// How far the lift rises.
 const LIFT_REACH: i32 = 4;
+/// Higher than this is up among the peaks.
+const MOUNTAIN_HEIGHT: f32 = 100.0;
+/// How far off a colony can be made out.
+const SIGHT: f32 = 320.0;
 /// What a cow will pull a cart for.
 const FODDER: [Block; 5] = [Block::TallGrass, Block::Corn, Block::MorningGlory, Block::Cabbage, Block::Rice];
 
@@ -92,6 +97,9 @@ impl Session {
                 self.lower_weapon();
                 self.cues.push((Cue::Place(Block::Planks), None));
                 self.say("W and S drive, A and D steer, Shift gets off".into());
+                if self.vehicles[index].kind == Craft::Balloon {
+                    self.say("Space climbs, Shift sinks, WASD steer. The burner burns coal".into());
+                }
                 if self.vehicles[index].motorised() && self.mode == Mode::Survival {
                     self.say("W and S drive, A and D steer. The engine burns coal".into());
                 }
@@ -193,7 +201,7 @@ impl Session {
             return true;
         }
         if self.sneaking {
-            let fits = |m: &mobs::Mob| m.dying.is_none() && !matches!(m.kind, mobs::Kind::Fish | mobs::Kind::Bear);
+            let fits = |m: &mobs::Mob| m.dying.is_none() && m.kind != mobs::Kind::Bear && !m.kind.is_swimmer();
             let animals = self.mobs.list.iter().enumerate().filter(|(_, m)| fits(m));
             let near = animals.map(|(i, m)| (i, m.position.distance(at))).filter(|&(_, d)| d < HITCH_REACH);
             let Some((animal, _)) = near.min_by(|a, b| a.1.total_cmp(&b.1)) else {
@@ -445,6 +453,26 @@ impl Session {
             if !terrain.loaded(vehicle.position.floor().as_ivec3()) {
                 continue;
             }
+            if vehicle.kind == Craft::Balloon {
+                let ask = (input.jump as i32 - input.descend as i32) as f32;
+                vehicle.burner = ridden.then_some(ask);
+                // The flame burns to climb, and lower to stay up.
+                let burn = match vehicle.burner {
+                    Some(ask) if ask > 0.0 => 2.0,
+                    Some(0.0) if vehicle.aloft() => 1.0,
+                    _ => 0.0,
+                };
+                if burn > 0.0 && vehicle.fuel <= 0.0 {
+                    if !survival || self.burn_one(index, &[Block::CoalOre]) {
+                        self.vehicles[index].fuel = FUEL_SECONDS;
+                    } else if self.note.is_none() {
+                        self.say("Out of fuel: the burner needs coal".into());
+                    }
+                }
+                let vehicle = &mut self.vehicles[index];
+                vehicle.fuel = (vehicle.fuel - burn * dt).max(0.0);
+            }
+            let vehicle = &mut self.vehicles[index];
             let (throttle, turn) = if ridden && self.passenger.is_none() {
                 (axis(input.forward, input.back), axis(input.right, input.left))
             } else {
@@ -474,7 +502,7 @@ impl Session {
             let yaw = vehicle.yaw;
             let splashed = self.splashes.len();
             let moved = vehicle.drive(throttle, turn, top, dt, terrain, &mut self.splashes);
-            if throttle != 0.0 {
+            if throttle != 0.0 && vehicle.kind != Craft::Balloon {
                 vehicle.fuel = (vehicle.fuel - dt).max(0.0);
             }
             let at = vehicle.position;
@@ -540,6 +568,31 @@ impl Session {
         self.player.pitch = pitch;
     }
 
+    /// From a balloon the country round lies open.
+    pub(super) fn look_out(&mut self, dt: f32, terrain: &impl Terrain) {
+        self.spot_wait -= dt;
+        let Some(balloon) = self.riding.and_then(|i| self.vehicles.get(i)).filter(|v| v.aloft()) else { return };
+        let at = balloon.position;
+        if at.y >= MOUNTAIN_HEIGHT {
+            self.notice(GameEvent::AboveMountains);
+        }
+        if self.spot_wait > 0.0 {
+            return;
+        }
+        self.spot_wait = 4.0;
+        let far = |p: IVec3| (p.as_vec3() - at).with_y(0.0).length();
+        let nearest = terrain
+            .villages(at.x as i32, at.z as i32, SIGHT as i32)
+            .into_iter()
+            .filter(|v| (40.0..SIGHT).contains(&far(v.centre)))
+            .min_by(|a, b| far(a.centre).total_cmp(&far(b.centre)));
+        if let Some(village) = nearest
+            && self.spotted != Some(village.cell)
+        {
+            self.spotted = Some(village.cell);
+            self.say(format!("From up here: a colony {}", village::bearing(at, village.centre)));
+        }
+    }
     /// Steps off beside the vehicle, onto dry ground if there is any near.
     pub(super) fn dismount(&mut self, terrain: &impl Terrain) {
         let Some(index) = self.riding.take() else { return };

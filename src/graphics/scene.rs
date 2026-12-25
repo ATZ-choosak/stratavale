@@ -83,7 +83,7 @@ pub fn sun_on_lens(world: &World, eye: Vec3, sun: Vec3) -> f32 {
 
 /// Whether it snows in this column even under a clear sky.
 pub fn snowy(world: &World, x: i32, z: i32) -> bool {
-    let column = world.generator.column(x, z);
+    let column = world.column(x, z);
     column.biome == Biome::Snowfield || column.biome == Biome::Mountains && column.height >= column.snow_line
 }
 
@@ -118,20 +118,6 @@ pub struct Inputs<'a> {
 /// Effect colours are stored as screen colours, so convert the light too.
 fn screen_light(linear: Vec3) -> Vec3 {
     linear.powf(1.0 / 2.2).min(Vec3::splat(1.1))
-}
-
-/// Height below which a column is sheltered from the weather.
-fn shelter(world: &World, x: i32, z: i32) -> f32 {
-    if !world.is_loaded(Vec3::new(x as f32, 0.0, z as f32)) {
-        return HEIGHT as f32 * 2.0;
-    }
-    (0..HEIGHT)
-        .rev()
-        .find(|&y| {
-            let block = world.block(IVec3::new(x, y, z));
-            block != Block::Air && !block.needs_support()
-        })
-        .map_or(0.0, |y| (y + 1) as f32)
 }
 
 pub fn compose(input: Inputs) -> Scene {
@@ -171,6 +157,8 @@ pub fn compose(input: Inputs) -> Scene {
         eye,
         direction,
         underwater: world.block(eye.floor().as_ivec3()).is_water(),
+        sight: if session.gear().mask { 96.0 } else { 54.0 },
+        masked: session.gear().mask,
         headlamp,
         time,
         radius: world.radius,
@@ -207,18 +195,30 @@ pub fn compose(input: Inputs) -> Scene {
         snow: if snowing { 1.0 } else { 0.0 },
         flurry: FLURRY,
     };
-    fx::precipitation(&mut effects, eye, time, pour, open_air, |x, z| {
-        let column = world.generator.column(x, z);
-        let fall = match column.biome {
-            Biome::Desert | Biome::Badlands => Fall::Nothing,
-            _ if snowing => Fall::Snow,
-            Biome::Snowfield => Fall::Snow,
-            Biome::Mountains if column.height >= column.snow_line => Fall::Snow,
-            _ => Fall::Rain,
-        };
-        let top = if fall == Fall::Nothing { 0.0 } else { shelter(world, x, z) };
-        (top, fall)
-    });
+    if view.underwater {
+        let breathing = camera.is_none() && session.mode == Mode::Survival;
+        fx::drifting(
+            &mut effects,
+            eye,
+            time,
+            open_air,
+            breathing.then(|| player.eye() + player.look_direction() * 0.35),
+        );
+    } else {
+        fx::precipitation(&mut effects, eye, time, pour, open_air, |x, z| {
+            let column = world.column(x, z);
+            let fall = match column.biome {
+                Biome::Desert | Biome::Badlands => Fall::Nothing,
+                _ if snowing => Fall::Snow,
+                Biome::Snowfield => Fall::Snow,
+                Biome::Mountains if column.height >= column.snow_line => Fall::Snow,
+                _ => Fall::Rain,
+            };
+            let top =
+                if fall == Fall::Nothing { 0.0 } else { world.cover(x, z).map_or(HEIGHT as f32 * 2.0, |y| y as f32) };
+            (top, fall)
+        });
+    }
 
     if let Some(bolt) = environment.bolt {
         let (x, z) = (eye.x + bolt.angle.cos() * bolt.distance, eye.z + bolt.angle.sin() * bolt.distance);
@@ -230,7 +230,7 @@ pub fn compose(input: Inputs) -> Scene {
     if camera.is_none() && first_person {
         // Dim the hand under cover, so it matches its surroundings.
         let head = player.eye().floor().as_ivec3();
-        let covered = (head.y + 1..HEIGHT).any(|y| world.block(IVec3::new(head.x, y, head.z)).is_solid());
+        let covered = world.cover(head.x, head.z).is_none_or(|top| top > head.y + 1);
         let mut light = if covered { open_air * 0.45 } else { open_air };
         if session.inventory.selected_block() == Some(Block::Torch) {
             light = light.max(Vec3::new(1.0, 0.8, 0.55));
@@ -265,7 +265,7 @@ pub fn compose(input: Inputs) -> Scene {
     // Lit by the sky, or by whatever lamp is nearer.
     let lit = |position: Vec3, sky: Vec3| {
         let at = position.floor().as_ivec3();
-        let covered = (at.y + 2..HEIGHT).any(|y| world.block(IVec3::new(at.x, y, at.z)).is_opaque());
+        let covered = world.roofed(at + IVec3::Y * 2);
         let daylight = if covered { sky * 0.45 } else { sky };
         daylight.max(Vec3::splat(0.18)).max(lamps(world, at + IVec3::Y))
     };
@@ -327,9 +327,10 @@ pub fn compose(input: Inputs) -> Scene {
             flying: player.flying,
             swim: session.swim,
             stroke: session.swim_phase,
+            gear: session.gear(),
         };
         let head = player.eye().floor().as_ivec3();
-        let covered = (head.y + 1..HEIGHT).any(|y| world.block(IVec3::new(head.x, y, head.z)).is_opaque());
+        let covered = world.roofed(head + IVec3::Y);
         let light = if covered { open_air * 0.45 } else { open_air };
         let light = if headlamp { light.max(Vec3::splat(0.75)) } else { light };
         models::player(&mut entities, &figure, light.max(Vec3::splat(0.18)));
@@ -343,26 +344,25 @@ pub fn compose(input: Inputs) -> Scene {
 fn lamps(world: &World, at: IVec3) -> Vec3 {
     const REACH: i32 = 7;
     let mut best = 0.0_f32;
-    for y in -3..=4 {
-        for z in -REACH..=REACH {
-            for x in -REACH..=REACH {
-                let p = at + IVec3::new(x, y, z);
-                let level = world.block(p).emission() as i32 - (x.abs() + y.abs() + z.abs());
-                let level = level as f32 / 12.0;
-                if level <= best {
-                    continue;
-                }
-                let way = (p - at).as_vec3();
-                let steps = (way.length() * 2.0) as i32;
-                let shaded = (1..steps).any(|i| {
-                    let between = at.as_vec3() + Vec3::splat(0.5) + way * (i as f32 / steps as f32);
-                    let cell = between.floor().as_ivec3();
-                    cell != p && world.block(cell).is_opaque()
-                });
-                if !shaded {
-                    best = level;
-                }
-            }
+    for p in world.lamps_near(at, REACH) {
+        let off = p - at;
+        if !(-3..=4).contains(&off.y) || off.x.abs() > REACH || off.z.abs() > REACH {
+            continue;
+        }
+        let level = world.block(p).emission() as i32 - (off.x.abs() + off.y.abs() + off.z.abs());
+        let level = level as f32 / 12.0;
+        if level <= best {
+            continue;
+        }
+        let way = off.as_vec3();
+        let steps = (way.length() * 2.0) as i32;
+        let shaded = (1..steps).any(|i| {
+            let between = at.as_vec3() + Vec3::splat(0.5) + way * (i as f32 / steps as f32);
+            let cell = between.floor().as_ivec3();
+            cell != p && world.block(cell).is_opaque()
+        });
+        if !shaded {
+            best = level;
         }
     }
     Vec3::new(1.0, 0.82, 0.6) * best.min(1.0)

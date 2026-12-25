@@ -1,0 +1,3 @@
+newmtl baked_potato
+Kd 1 1 1
+map_Kd baked_potato.png

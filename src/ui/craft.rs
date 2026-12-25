@@ -194,18 +194,18 @@ impl Canvas {
         for (i, achievement) in ACHIEVEMENTS.iter().enumerate() {
             let rows = ACHIEVEMENTS.len().div_ceil(2);
             let x = (self.width / 2.0 + if i < rows { -214.0 } else { 4.0 } * u).round();
-            let y = (40.0 + (i % rows) as f32 * 32.0) * u;
+            let y = (39.0 + (i % rows) as f32 * 24.0) * u;
             let got = progress.has(i);
-            self.plate(Rect { x, y, w: 210.0 * u, h: 29.0 * u }, PANEL, if got { ACCENT } else { EDGE });
+            self.plate(Rect { x, y, w: 210.0 * u, h: 23.0 * u }, PANEL, if got { ACCENT } else { EDGE });
             self.rect(
-                Rect { x: x + 6.0 * u, y: y + 9.0 * u, w: 12.0 * u, h: 12.0 * u },
+                Rect { x: x + 6.0 * u, y: y + 6.0 * u, w: 12.0 * u, h: 12.0 * u },
                 if got { ACCENT } else { SLOT },
             );
             let secret = achievement.hidden && !got;
             let name = if secret { "???" } else { achievement.name };
             let text = if secret { "Hidden until earned" } else { achievement.text };
-            self.text(x + 26.0 * u, y + 5.0 * u, u, name, if got { WHITE } else { DIM });
-            self.text(x + 26.0 * u, y + 17.0 * u, u, text, DIM);
+            self.text(x + 26.0 * u, y + 3.0 * u, u, name, if got { WHITE } else { DIM });
+            self.text(x + 26.0 * u, y + 13.0 * u, u, text, DIM);
         }
         let back = Rect { x: (self.width / 2.0 - 60.0 * u).round(), y: 306.0 * u, w: 120.0 * u, h: 20.0 * u };
         self.button(back, "Back", Action::Back);

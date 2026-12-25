@@ -86,7 +86,7 @@ const fn recipe(
     Recipe { out, count, needs, station, category }
 }
 
-pub const RECIPES: [Recipe; 73] = {
+pub const RECIPES: [Recipe; 83] = {
     use Block::*;
     use Category::*;
     use Station as S;
@@ -149,6 +149,7 @@ pub const RECIPES: [Recipe; 73] = {
         recipe(EngineCopper, 1, &[(Engine, 1), (CopperIngot, 4)], S::Anvil, Tools),
         recipe(EngineIron, 1, &[(EngineCopper, 1), (IronIngot, 5)], S::Anvil, Tools),
         recipe(Door, 1, &[(Planks, 6)], S::Workbench, Building),
+        recipe(JobBoard, 1, &[(Planks, 6), (Stick, 2)], S::Workbench, Stations),
         recipe(Bed, 1, &[(Planks, 3), (Cotton, 3)], S::Workbench, Building),
         recipe(Brick, 4, &[(Dirt, 4), (Sand, 1)], S::Furnace, Building),
         recipe(StoneBrick, 4, &[(Stone, 4)], S::Workbench, Building),
@@ -170,6 +171,15 @@ pub const RECIPES: [Recipe; 73] = {
         recipe(Paving, 4, &[(Sandstone, 4)], S::Workbench, Building),
         recipe(SolarPanel, 1, &[(Glass, 2), (CopperIngot, 2)], S::Anvil, Building),
         recipe(Pipes, 2, &[(CopperIngot, 2)], S::Anvil, Building),
+        recipe(DiveMask, 1, &[(Glass, 2), (Hide, 1), (Rope, 1)], S::Workbench, Tools),
+        recipe(Flippers, 1, &[(Hide, 3), (Rope, 2)], S::Workbench, Tools),
+        recipe(DiveSuit, 1, &[(Hide, 5), (Cotton, 4), (Rope, 2)], S::Workbench, Tools),
+        recipe(AirTank, 1, &[(CopperIngot, 6), (IronIngot, 2)], S::Anvil, Tools),
+        recipe(TideBrick, 4, &[(Stone, 4), (SeaGrass, 1)], S::Workbench, Building),
+        recipe(TideTile, 4, &[(TideBrick, 4)], S::Workbench, Building),
+        recipe(ShellColumn, 4, &[(Stone, 3), (Clam, 1)], S::Workbench, Building),
+        recipe(TideLamp, 1, &[(GlowPolyp, 2), (Glass, 1)], S::Workbench, Building),
+        recipe(Balloon, 1, &[(Canvas, 24), (Rope, 8), (Lumen, 2)], S::Assembly, Tools),
         recipe(Motorboat, 1, &[(Planks, 12), (Engine, 1), (Propeller, 1)], S::Assembly, Tools),
     ]
 };
@@ -179,7 +189,13 @@ impl Recipe {
     pub fn seconds(&self) -> f32 {
         match self.out {
             Block::Planks | Block::Stick | Block::Torch | Block::Rope | Block::Arrow => 0.5,
-            Block::Anvil | Block::Musket | Block::AssemblyBench | Block::Cart | Block::Boat | Block::Motorboat => 1.5,
+            Block::Anvil
+            | Block::Musket
+            | Block::AssemblyBench
+            | Block::Cart
+            | Block::Boat
+            | Block::Motorboat
+            | Block::Balloon => 1.5,
             _ => 0.8,
         }
     }
@@ -314,6 +330,8 @@ mod tests {
         let mut have =
             vec![Wood, Sand, Porkchop, Beef, BearMeat, RawFish, Cotton, Potato, Block::Leaves, Block::PineLeaves];
         have.extend([Hide, RabbitMeat, TallGrass, Venison, Dirt, Gravel]);
+        // Gathered from the sea floor.
+        have.extend([Block::SeaGrass, Block::GlowPolyp, Block::Clam, Block::Pearl]);
         let mut stations = vec![Station::Hand];
         let mut pick = 0;
         for _ in 0..RECIPES.len() {
@@ -325,6 +343,7 @@ mod tests {
                 Block::CopperOre,
                 Block::IronOre,
                 Block::NiterOre,
+                Block::Lumen,
             ] {
                 if found.required_pick() <= pick && !have.contains(&found) {
                     have.push(found);

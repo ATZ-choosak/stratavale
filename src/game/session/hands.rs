@@ -104,7 +104,8 @@ impl Session {
             return false;
         }
         if block.base() == Block::Chest
-            && Self::camp_of_chest(p, terrain).is_some_and(|c| !self.camp_is(c.cell, raids::LOOTED))
+            && (self.sealed(p, terrain)
+                || Self::camp_of_chest(p, terrain).is_some_and(|c| !self.camp_is(c.cell, raids::LOOTED)))
         {
             self.say("Open it before breaking it".into());
             return false;
@@ -112,7 +113,7 @@ impl Session {
         // Picking a ripe plant that fruits again leaves it standing.
         let again =
             block.crop().filter(|&(crop, stage)| self.mode == Mode::Survival && stage + 1 == STAGES && crop.regrows());
-        let left = again.map_or(Block::Air, |(crop, _)| crop.block(1));
+        let left = again.map_or(block.remains(), |(crop, _)| crop.block(1));
         // Fish meal in the bed gives one more.
         let rich = matches!(terrain.block(p - IVec3::Y).soil(), Some((Feed::Rich, _)));
         if matches!(block, Block::BuildLift | Block::LiftPost) {
@@ -150,10 +151,16 @@ impl Session {
             }
         }
         // A plant or torch goes with the block it stood on.
-        let above = terrain.block(p + IVec3::Y);
-        if above.needs_support() && terrain.set_block(p + IVec3::Y, Block::Air) {
-            self.broken.push((p + IVec3::Y, above));
-            self.leave(p + IVec3::Y, above);
+        // Kelp comes down all the way up.
+        let mut top = p + IVec3::Y;
+        loop {
+            let above = terrain.block(top);
+            if !above.needs_support() || !terrain.set_block(top, above.remains()) {
+                break;
+            }
+            self.broken.push((top, above));
+            self.leave(top, above);
+            top += IVec3::Y;
         }
         self.fluids.wake(p, terrain);
         true
@@ -175,6 +182,11 @@ impl Session {
             if ripe {
                 self.notice(GameEvent::Harvested { winter: self.air.season() == Season::Snow });
             }
+            return;
+        }
+        // A clam is broken for its pearl.
+        if block == Block::Clam {
+            self.drops.spawn(p, Block::Pearl);
             return;
         }
         // Wild seed hides in the grass.
@@ -249,6 +261,8 @@ impl Session {
                 return false;
             };
             let full = match terrain.block(hit.block).fluid() {
+                // Not what grows in it.
+                Some(_) if terrain.block(hit.block).is_sea_life() => return false,
                 Some((Fluid::Water, 0)) => Block::WaterBucket,
                 Some((Fluid::Lava, 0)) => Block::LavaBucket,
                 _ => return false,
@@ -292,9 +306,10 @@ impl Session {
             let open = there == Block::Air || there.is_liquid() || there.needs_support();
             open && p.y < HEIGHT && !(block.is_solid() && self.player.overlaps(p))
         };
-        if block.needs_support()
-            && (terrain.block(spot).is_liquid() || !supported(block, terrain.block(spot - IVec3::Y)))
-        {
+        let there = terrain.block(spot);
+        // Sea life takes root only in still water, everything else in the dry.
+        let suits = if block.is_sea_life() { there == Block::Water } else { !there.is_liquid() };
+        if block.needs_support() && (!suits || !supported(block, terrain.block(spot - IVec3::Y))) {
             return None;
         }
         // A bed needs a floor under both ends.
@@ -350,6 +365,7 @@ impl Session {
             let block = terrain.block(hit.block).base();
             if block == Block::Chest {
                 if self.unlock(hit.block, terrain) {
+                    self.salvage(hit.block, terrain);
                     self.open_chest(hit.block);
                 }
             } else if block.is_station() {
@@ -383,7 +399,7 @@ impl Session {
             self.place_wait = 0.0;
         }
         // People and job boards come before whatever is in hand.
-        if fresh && !self.sneaking && self.greet(terrain) {
+        if fresh && !self.sneaking && (self.greet(terrain) || self.barter(terrain)) {
             self.place_wait = f32::INFINITY;
             return;
         }

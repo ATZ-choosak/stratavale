@@ -5,6 +5,7 @@ use glam::{IVec3, Vec3};
 use crate::world::World;
 use crate::world::block::Block;
 use crate::world::camp::Camp;
+use crate::world::deep::Hold;
 use crate::world::village::Village;
 use crate::world::worldgen::Biome;
 
@@ -16,6 +17,11 @@ pub trait Terrain {
 
     fn set_block(&mut self, p: IVec3, block: Block) -> bool {
         self.set_blocks(&[(p, block)]) > 0
+    }
+
+    /// Towns of the sunken kingdom within reach of a column.
+    fn holds(&self, _x: i32, _z: i32, _reach: i32) -> Vec<Hold> {
+        Vec::new()
     }
 
     /// Bandit camps within reach of a column.
@@ -49,11 +55,15 @@ impl Terrain for World {
     }
 
     fn biome(&self, x: i32, z: i32) -> Option<Biome> {
-        Some(self.generator.column(x, z).biome)
+        Some(self.column(x, z).biome)
     }
 
     fn villages(&self, x: i32, z: i32, reach: i32) -> Vec<Village> {
         self.generator.villages_around(x, z, reach)
+    }
+
+    fn holds(&self, x: i32, z: i32, reach: i32) -> Vec<Hold> {
+        self.generator.holds_around(x, z, reach)
     }
 
     fn camps(&self, x: i32, z: i32, reach: i32) -> Vec<Camp> {

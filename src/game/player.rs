@@ -56,6 +56,8 @@ pub struct Player {
     pub flying: bool,
     /// Slows walking when below 1.
     pub pace: f32,
+    /// Speeds swimming when above 1.
+    pub fins: f32,
     /// Highest point since last standing, for fall damage.
     fall_peak: f32,
 }
@@ -70,6 +72,7 @@ impl Player {
             on_ground: false,
             flying: false,
             pace: 1.0,
+            fins: 1.0,
             fall_peak: position.y,
         }
     }
@@ -125,21 +128,38 @@ impl Player {
         let liquid = |p: Vec3| block_at(p.floor().as_ivec3()).is_liquid();
         let in_liquid = liquid(self.position + Vec3::new(0.0, 0.4, 0.0));
 
+        // Right under, a swimmer goes where they look.
+        let diving = in_liquid && !self.flying && liquid(self.eye() + Vec3::Y * 0.15);
         let speed = if self.flying {
             if input.sprint { FLY_SPRINT_SPEED } else { FLY_SPEED }
         } else {
             let base = if input.sprint { SPRINT_SPEED } else { WALK_SPEED };
-            if in_liquid { base * 0.6 } else { base * self.pace }
+            if in_liquid { base * 0.6 * self.fins } else { base * self.pace }
         };
 
         // Movement follows the keys at once: no easing, so no drifting.
+        let wish = if diving {
+            let ahead = self.look_direction() * axis(input.forward, input.back);
+            (ahead + right * axis(input.right, input.left)).normalize_or_zero()
+        } else {
+            wish
+        };
         self.velocity.x = wish.x * speed;
         self.velocity.z = wish.z * speed;
 
         if self.flying {
             self.velocity.y = axis(input.jump, input.descend) * speed;
         } else if in_liquid {
-            let target = if input.jump { 4.2 } else { -2.4 };
+            let target = if input.jump {
+                4.2 * self.fins
+            } else if input.descend {
+                -4.2 * self.fins
+            } else if diving {
+                // Hangs in the water, sinking only slowly.
+                wish.y * speed - 0.3
+            } else {
+                -2.4
+            };
             self.velocity.y += (target - self.velocity.y) * (1.0 - (-14.0 * dt).exp());
         } else {
             if input.jump && self.on_ground {
@@ -253,6 +273,22 @@ mod tests {
         run(&mut p, Input::default(), 3.0);
         assert!(p.on_ground);
         assert!((p.position.y - 10.0).abs() < 0.01, "{}", p.position.y);
+    }
+
+    #[test]
+    fn divers_go_where_they_look_and_hang_in_the_water() {
+        let sea = |p: IVec3| if p.y < 0 { Block::Stone } else { Block::Water };
+        let swum = |pitch: f32, forward: bool, fins: f32| {
+            let mut p = Player::new(Vec3::new(0.5, 40.0, 0.5));
+            (p.pitch, p.fins) = (pitch, fins);
+            for _ in 0..60 {
+                p.update(Input { forward, ..Default::default() }, 1.0 / 60.0, &sea);
+            }
+            p.position - Vec3::new(0.5, 40.0, 0.5)
+        };
+        assert!(swum(0.0, false, 1.0).y > -0.5, "sinks like a stone");
+        assert!(swum(-1.2, true, 1.0).y < -1.8 && swum(1.2, true, 1.0).y > 1.5);
+        assert!(swum(0.0, true, 1.5).x > swum(0.0, true, 1.0).x * 1.4);
     }
 
     #[test]

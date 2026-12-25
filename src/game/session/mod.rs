@@ -1,5 +1,6 @@
 //! One player in one world: moving, breaking, placing and fighting.
 
+use crate::game::colony::Colony;
 use std::collections::{HashMap, HashSet};
 
 use glam::{IVec3, Vec3};
@@ -30,10 +31,12 @@ use crate::world::supported;
 
 mod comforts;
 mod crafting;
+mod diving;
 mod farming;
 mod hands;
 mod raids;
 mod riding;
+mod settling;
 mod storage;
 mod village;
 mod weapons;
@@ -43,6 +46,7 @@ pub use storage::{CHEST_SLOTS, Chest, Hold};
 pub use village::{Market, Trading};
 
 pub use crafting::{Made, Making};
+pub use diving::Gear;
 pub use weapons::{Arrow, DRAW_SECONDS, RELOAD_SECONDS};
 
 const REACH: f32 = 5.5;
@@ -133,6 +137,13 @@ pub struct Session {
     /// Camps by cell, and what has been done about each.
     pub camps: HashMap<(i32, i32), u8>,
     pub coins: u32,
+    /// The player's own colony, the free beds last seen there, and a wish to
+    /// show it.
+    pub colony: Option<Colony>,
+    pub free_beds: Vec<IVec3>,
+    pub open_colony: bool,
+    colony_wait: f32,
+    colony_day: Option<u32>,
     pub market: Market,
     /// The day the market last turned over.
     market_day: Option<u32>,
@@ -144,6 +155,12 @@ pub struct Session {
     compass_wait: f32,
     /// The village being walked in.
     visiting: Option<(i32, i32)>,
+    /// The sunken town the player is in.
+    exploring: Option<(i32, i32)>,
+    /// The one whose lights were last pointed out.
+    glimpsed: Option<(i32, i32)>,
+    /// Pearls traded so far, which varies what they fetch.
+    barters: u32,
     pub vehicles: Vec<Vehicle>,
     /// The vehicle being ridden.
     pub riding: Option<usize>,
@@ -166,6 +183,9 @@ pub struct Session {
     pub ripples: Ripples,
     /// How far the ridden vehicle turned in the last step.
     pub ride_turn: f32,
+    /// The last colony seen from a balloon, and the wait till looking again.
+    spotted: Option<(i32, i32)>,
+    spot_wait: f32,
     /// Couplings made with the wrench between blocks in the world.
     pub links: Vec<(IVec3, IVec3)>,
     /// The engine or seat the wrench has hold of.
@@ -241,6 +261,11 @@ impl Session {
             doze: 0.0,
             lids: Vec::new(),
             coins: 0,
+            colony: None,
+            free_beds: Vec::new(),
+            open_colony: false,
+            colony_wait: 0.0,
+            colony_day: None,
             market: Market::default(),
             market_day: None,
             trading: None,
@@ -248,6 +273,9 @@ impl Session {
             compass: None,
             compass_wait: 0.0,
             visiting: None,
+            exploring: None,
+            glimpsed: None,
+            barters: 0,
             vehicles: Vec::new(),
             riding: None,
             chests: HashMap::new(),
@@ -260,6 +288,8 @@ impl Session {
             splashes: Vec::new(),
             ripples: Ripples::default(),
             ride_turn: 0.0,
+            spotted: None,
+            spot_wait: 0.0,
             links: Vec::new(),
             wiring: None,
             passenger: None,
@@ -321,6 +351,11 @@ impl Session {
             Action::Buy(index) => return self.buy(index),
             Action::Sell(slot) => return self.sell(slot),
             Action::Deliver(index) => return self.deliver(index),
+            Action::Invite => return self.invite(),
+            Action::NextJob(index) => {
+                let Some(colony) = &mut self.colony else { return false };
+                colony.next_job(index);
+            }
         }
         true
     }
@@ -390,7 +425,9 @@ impl Session {
         }
         let survival = self.mode == Mode::Survival;
         // A fresh press of the crouch key steps off.
-        if input.descend && !self.sneaking && self.riding.is_some() {
+        // In the air Shift lets a balloon down instead.
+        let aloft = self.riding.and_then(|i| self.vehicles.get(i)).is_some_and(|v| v.aloft());
+        if input.descend && !self.sneaking && self.riding.is_some() && !aloft {
             self.dismount(terrain);
         }
         self.sneaking = input.descend;
@@ -405,9 +442,12 @@ impl Session {
         if self.sneaking && self.player.on_ground {
             self.player.pace *= 0.4;
         }
+        let gear = self.gear();
+        self.player.fins = if gear.fins { 1.45 } else { 1.0 };
         let riding = self.riding.is_some();
         let fallen = if riding { 0.0 } else { self.player.update(input, dt, &|p| terrain.block(p)) };
         self.roll_vehicles(input, dt, terrain);
+        self.look_out(dt, terrain);
 
         let speed = if riding { 0.0 } else { self.player.velocity.with_y(0.0).length() };
         if self.player.on_ground && !self.player.flying && speed > 0.5 {
@@ -430,7 +470,7 @@ impl Session {
             let feet = terrain.block(self.player.position.floor().as_ivec3());
             let waist = terrain.block((self.player.position + Vec3::Y * 0.9).floor().as_ivec3());
             let head = terrain.block(self.player.eye().floor().as_ivec3());
-            self.vitals.update(dt, fallen, feet.is_lava() || waist.is_lava(), head.is_water());
+            self.vitals.update(dt, fallen, feet.is_lava() || waist.is_lava(), head.is_water(), gear.tank);
             let effort = if speed > 6.0 {
                 3.0
             } else if speed > 0.5 {
@@ -444,17 +484,19 @@ impl Session {
             self.around = climate::surroundings(terrain, self.player.position, self.air, torch);
             let swimming = !riding && (feet.is_water() || waist.is_water());
             // A coat carried is a coat worn, and fur is the warmer of the two.
-            let coat = if self.inventory.count(Block::FurCoat) > 0 {
+            let coat: f32 = if self.inventory.count(Block::FurCoat) > 0 {
                 0.6
             } else if self.inventory.count(Block::Coat) > 0 {
                 0.35
             } else {
                 0.0
             };
+            // A diving suit holds the warmth in, out of the water too.
+            let coat = if gear.suit { coat.max(0.45) } else { coat };
             if self.around.warmth < 0.0 {
                 self.around.warmth = (self.around.warmth + coat).min(0.0);
             }
-            self.vitals.feel(dt, self.around.warmth, swimming, self.around.rained_on);
+            self.vitals.feel(dt, self.around.warmth, swimming && !gear.suit, self.around.rained_on);
             self.prick_wait -= dt;
             if self.prick_wait <= 0.0 && climate::pricked(terrain, self.player.position, 0.3, 1.8) {
                 self.prick_wait = 0.6;
@@ -478,6 +520,7 @@ impl Session {
         } else {
             9.0
         };
+        self.live_colony(dt, terrain);
         self.live_villages(dt, terrain);
         self.folk_doors(terrain);
         self.swing_lids(dt, terrain);
@@ -485,7 +528,8 @@ impl Session {
         self.live_bandits(dt, terrain);
         let damage = self.mobs.update(dt, terrain, self.player.position, survival);
         if damage > 0.0 {
-            self.vitals.hurt(damage);
+            let submerged = terrain.block((self.player.position + Vec3::Y * 0.9).floor().as_ivec3()).is_water();
+            self.vitals.hurt(if gear.suit && submerged { damage * 0.5 } else { damage });
         }
         for (kind, at) in self.mobs.loot.drain(..) {
             let (meat, most) = kind.meat();

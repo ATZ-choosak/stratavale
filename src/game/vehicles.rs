@@ -22,12 +22,16 @@ const GRAVITY: f32 = 22.0;
 pub const FODDER_REACH: f32 = 120.0;
 /// Seconds an engine runs on one lump of coal.
 pub const FUEL_SECONDS: f32 = 45.0;
+/// How high a balloon will go.
+const CEILING: f32 = 142.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Craft {
     Cart,
     Boat,
     Motorboat,
+    /// A basket under a bag of hot air.
+    Balloon,
     /// Put together block by block on a build lift.
     Built,
 }
@@ -39,6 +43,7 @@ impl Craft {
             Craft::Boat => "Rowing boat",
             Craft::Motorboat => "Motor boat",
             Craft::Built => "Machine",
+            Craft::Balloon => "Balloon",
         }
     }
 
@@ -49,6 +54,7 @@ impl Craft {
             Craft::Boat => Block::Boat,
             Craft::Motorboat => Block::Motorboat,
             Craft::Built => Block::BuildLift,
+            Craft::Balloon => Block::Balloon,
         }
     }
 
@@ -58,6 +64,7 @@ impl Craft {
             Block::Cart => Some(Craft::Cart),
             Block::Boat => Some(Craft::Boat),
             Block::Motorboat => Some(Craft::Motorboat),
+            Block::Balloon => Some(Craft::Balloon),
             _ => None,
         }
     }
@@ -72,6 +79,7 @@ impl Craft {
             Craft::Cart => CARGO,
             Craft::Boat | Craft::Motorboat => 18,
             Craft::Built => 0,
+            Craft::Balloon => 9,
         }
     }
 
@@ -81,6 +89,7 @@ impl Craft {
             Craft::Boat => 14.0,
             Craft::Motorboat => 18.0,
             Craft::Built => 1000.0,
+            Craft::Balloon => 16.0,
         }
     }
 }
@@ -147,6 +156,9 @@ pub struct Vehicle {
     wake: f32,
     rise: f32,
     grounded: bool,
+    /// What the burner of a balloon is asked: 1 to climb, -1 to vent, 0 to
+    /// hold its height, and None with nobody at it.
+    pub burner: Option<f32>,
     fall_peak: f32,
 }
 
@@ -182,6 +194,7 @@ impl Vehicle {
             wake: 0.0,
             rise: 0.0,
             grounded: false,
+            burner: None,
             fall_peak: position.y,
         }
     }
@@ -242,6 +255,7 @@ impl Vehicle {
     pub fn size(&self) -> (f32, f32) {
         match self.kind {
             Craft::Cart => (0.7, 1.1),
+            Craft::Balloon => (0.7, 1.1),
             Craft::Boat | Craft::Motorboat => (0.6, 0.6),
             Craft::Built => built::size(&self.parts),
         }
@@ -252,6 +266,7 @@ impl Vehicle {
         match self.kind {
             Craft::Cart => self.position + Vec3::Y * 0.85,
             Craft::Boat => self.position + Vec3::Y * 0.35,
+            Craft::Balloon => self.position + Vec3::Y * 0.2,
             Craft::Motorboat => self.place(Vec3::new(-0.3, 0.4, 0.0)),
             Craft::Built => {
                 let seat = self.parts.iter().find(|p| p.block.base() == Block::DriverSeat);
@@ -317,6 +332,13 @@ impl Vehicle {
                 (false, _) => 0.8,
             },
             Craft::Built => built::top_speed(self, terrain),
+            Craft::Balloon => {
+                if self.fuel > 0.0 {
+                    6.0
+                } else {
+                    2.0
+                }
+            }
             Craft::Cart => {
                 // Without a cow in front it is pushed along.
                 let pull = if self.ox && !hungry { 7.5 } else { 1.6 };
@@ -388,6 +410,31 @@ impl Vehicle {
         moved
     }
 
+    /// Whether a balloon is off the ground.
+    pub fn aloft(&self) -> bool {
+        self.kind == Craft::Balloon && !self.grounded
+    }
+
+    /// Hot air lifts it, holds it or lets it sink softly.
+    fn float(&mut self, dt: f32, terrain: &impl Terrain) {
+        let hot = self.fuel > 0.0;
+        let target = match self.burner {
+            Some(ask) if ask < 0.0 => -3.0,
+            Some(ask) if ask > 0.0 && hot && self.position.y < CEILING => 3.0,
+            Some(_) if hot && !self.grounded => 0.0,
+            _ => -1.5,
+        };
+        self.rise += (target - self.rise) * (dt * 1.5).min(1.0);
+        // The basket settles on water and stays dry.
+        let below = self.position + Vec3::Y * (self.rise * dt - 0.05);
+        let wet = self.rise <= 0.0 && terrain.block(below.floor().as_ivec3()).is_water();
+        if wet {
+            self.rise = 0.0;
+        }
+        let under = self.position - Vec3::Y * 0.15;
+        self.grounded = self.rise <= 0.05 && (wet || self.collides(under, self.yaw, terrain));
+    }
+
     /// Falling, or riding the water like a float on a spring.
     fn heave(&mut self, dt: f32, terrain: &impl Terrain) {
         match self.kind {
@@ -401,6 +448,7 @@ impl Vehicle {
             },
             Craft::Built => self.rise = built::buoyancy(self, dt, terrain),
             Craft::Cart => self.rise = (self.rise - GRAVITY * dt).max(-20.0),
+            Craft::Balloon => self.float(dt, terrain),
         }
         let next = self.position + Vec3::Y * self.rise * dt;
         if self.collides(next, self.yaw, terrain) {
@@ -439,7 +487,9 @@ impl Vehicle {
     ) {
         let wanted = throttle * top * if throttle < 0.0 { 0.4 } else { 1.0 };
         let running = self.motorised() && self.fuel > 0.0 && throttle != 0.0;
-        self.revs += (if running { 1.0 } else { 0.0 } - self.revs) * (dt * 3.0).min(1.0);
+        if self.kind != Craft::Balloon {
+            self.revs += (if running { 1.0 } else { 0.0 } - self.revs) * (dt * 3.0).min(1.0);
+        }
         self.spin = (self.spin + self.revs * throttle.signum() * 22.0 * dt).rem_euclid(std::f32::consts::TAU);
         match self.kind {
             Craft::Boat if afloat => {
@@ -487,6 +537,14 @@ impl Vehicle {
                 self.speed += (wanted - self.speed) * (dt * ease).min(1.0);
                 self.oars = [0.0; 2];
             }
+            Craft::Balloon => {
+                let burning = self.burner.is_some_and(|b| b > 0.0) && self.fuel > 0.0;
+                self.revs += (if burning { 1.0 } else { 0.0 } - self.revs) * (dt * 6.0).min(1.0);
+                // Heavy and slow to answer; it goes nowhere on the ground.
+                let wanted = if self.aloft() { wanted } else { 0.0 };
+                let ease = if self.aloft() { 0.7 } else { 4.0 };
+                self.speed += (wanted - self.speed) * (dt * ease).min(1.0);
+            }
             _ => {
                 self.oars = [0.0; 2];
                 self.speed += (wanted - self.speed) * (dt * 2.5).min(1.0);
@@ -501,6 +559,13 @@ impl Vehicle {
             Craft::Boat => 1.5,
             // A rudder needs water going past it.
             Craft::Motorboat => 0.5 + (self.speed.abs() / 6.0).min(1.0) * 1.1,
+            Craft::Balloon => {
+                if self.aloft() {
+                    1.1
+                } else {
+                    0.0
+                }
+            }
             Craft::Built => built::turn_rate(self),
         };
         let wanted = if self.health > 0.0 { turn * rate } else { 0.0 };
@@ -575,7 +640,7 @@ impl Vehicle {
                 surface_at(self.position + Vec3::Y * 0.15, terrain).is_some_and(|s| self.position.y < s + 0.05)
             }
             Craft::Built => built::afloat(self, terrain),
-            Craft::Cart => false,
+            Craft::Cart | Craft::Balloon => false,
         }
     }
 
@@ -583,7 +648,7 @@ impl Vehicle {
     fn land(&mut self, wet: bool) {
         if self.grounded || wet {
             let fallen = self.fall_peak - self.position.y;
-            if !wet && fallen > 3.0 && self.kind != Craft::Built {
+            if !wet && fallen > 3.0 && !matches!(self.kind, Craft::Built | Craft::Balloon) {
                 self.health = (self.health - (fallen - 3.0) * 2.0).max(0.0);
             }
             self.fall_peak = self.position.y;

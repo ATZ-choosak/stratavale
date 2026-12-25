@@ -282,6 +282,11 @@ fn emit(out: &mut Vec<FxVertex>, part: &Part, at: Mat4, light: Vec3, bend: impl 
     }
 }
 
+/// Runs a description for what it returns, keeping none of its boxes.
+pub fn unseen<T>(describe: impl FnOnce(&mut Rig) -> T) -> T {
+    describe(&mut Rig { target: Target::Bake(&mut Baking::default()) })
+}
+
 /// Draws a model with its parts placed by `pose`.
 pub fn draw(out: &mut Vec<FxVertex>, name: &str, light: Vec3, pose: impl FnOnce(&mut Rig)) {
     let Some(model) = get().models.get(name) else { return };

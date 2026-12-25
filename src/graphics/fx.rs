@@ -6,12 +6,15 @@ use glam::{IVec3, Mat4, Quat, Vec3};
 
 use crate::game::drops::Drop;
 use crate::graphics::model::{self, Describe, Rig};
-use crate::graphics::texture;
+use crate::graphics::{pack, texture};
 use crate::noise;
 use crate::world::block::{Block, Tool};
+use crate::world::chunk::SEA_LEVEL;
 
 mod couplings;
+mod goods;
 mod items;
+mod sealife;
 mod vehicles;
 mod wake;
 mod weapons;
@@ -22,6 +25,8 @@ pub use wake::Wake;
 
 /// The `data[2]` of a vertex textured from the model atlas.
 pub const SKIN_KIND: f32 = 2.0;
+/// The same for one showing a block face, whose layer is in `data[3]`.
+pub const TILE_KIND: f32 = 3.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]
@@ -233,6 +238,89 @@ pub fn precipitation(
     }
 }
 
+/// What hangs in the water round the eye: motes in the light, and bubbles
+/// from a diver's `mouth`.
+pub fn drifting(out: &mut Vec<FxVertex>, eye: Vec3, time: f32, light: Vec3, mouth: Option<Vec3>) {
+    const REACH: i32 = 9;
+    let facing = |at: Vec3| {
+        let away = (eye - at).normalize_or(Vec3::X);
+        let side = away.cross(Vec3::Y).normalize_or(Vec3::X);
+        (side, side.cross(away))
+    };
+    let cell = eye.floor().as_ivec3();
+    for i in 0..260 {
+        // Motes are strewn over a box that repeats, so they stay where they
+        // are as the eye moves through them.
+        let h = noise::hash(0xD21F, i, 0, 0);
+        let r = |shift: u32| ((h >> shift) % 1024) as f32 / 1024.0;
+        let span = (REACH * 2) as f32;
+        let drift =
+            Vec3::new((time * 0.3 + r(5) * 9.0).sin() * 0.5, -time * 0.06, (time * 0.24 + r(15) * 9.0).cos() * 0.5);
+        let at = Vec3::new(r(0), r(10), r(20)) * span + drift - eye;
+        let at = Vec3::from(at.to_array().map(|v| v.rem_euclid(span) - span / 2.0)) + eye;
+        let far = at.distance(eye);
+        if far > REACH as f32 || far < 0.6 || at.y > SEA_LEVEL as f32 + 0.8 {
+            continue;
+        }
+        let (side, up) = facing(at);
+        let size = 0.008 + 0.012 * r(30);
+        let alpha = (150.0 * (1.0 - far / REACH as f32)) as u8;
+        let color = tint([190, 236, 226], light.max(Vec3::splat(0.35)), alpha);
+        quad(
+            out,
+            [
+                at - side * size - up * size,
+                at + side * size - up * size,
+                at + side * size + up * size,
+                at - side * size + up * size,
+            ],
+            color,
+            0.0,
+            0.0,
+        );
+    }
+    // Strings of bubbles rise here and there from the bottom.
+    let mut bubble = |at: Vec3, size: f32| {
+        if at.y > SEA_LEVEL as f32 + 0.8 || at.distance(eye) < 0.25 {
+            return;
+        }
+        let (side, up) = facing(at);
+        let light = light.max(Vec3::splat(0.4));
+        for (offset, size, color) in [
+            (Vec3::ZERO, size, tint([150, 214, 232], light, 120)),
+            ((side + up) * size * 0.35, size * 0.35, tint([250, 255, 255], light, 220)),
+        ] {
+            let (at, w, h) = (at + offset, side * size, up * size);
+            quad(out, [at - w - h, at + w - h, at + w + h, at - w + h], color, 0.0, 0.0);
+        }
+    };
+    for (dx, dz) in (-3..=3).flat_map(|dz| (-3..=3).map(move |dx| (dx, dz))) {
+        let (x, z) = (cell.x.div_euclid(6) + dx, cell.z.div_euclid(6) + dz);
+        let h = noise::hash(0xB0BB, x, 0, z);
+        if !h.is_multiple_of(5) {
+            continue;
+        }
+        let foot = Vec3::new(x as f32 * 6.0 + (h >> 8) as f32 % 6.0, 0.0, z as f32 * 6.0 + (h >> 16) as f32 % 6.0);
+        for i in 0..5 {
+            let rise = (time * 1.4 + i as f32 * 4.3 + (h >> 24) as f32 % 20.0).rem_euclid(22.0);
+            let sway = (time * 2.0 + i as f32 * 2.0).sin() * 0.12;
+            bubble(foot + Vec3::new(sway, eye.y - 11.0 + rise, sway * 0.6), 0.03 + 0.012 * (i % 3) as f32);
+        }
+    }
+    // A breath every few seconds.
+    if let Some(mouth) = mouth {
+        let since = time.rem_euclid(3.6);
+        for i in 0..7 {
+            let age = since - i as f32 * 0.11;
+            if !(0.0..1.6).contains(&age) {
+                continue;
+            }
+            let spread = Vec3::new((i as f32 * 2.4).cos(), 0.0, (i as f32 * 2.4).sin()) * (0.06 + age * 0.12);
+            bubble(mouth + spread + Vec3::Y * (age * 1.5 - 0.3), 0.018 + 0.006 * (i % 3) as f32);
+        }
+    }
+}
+
 /// A jagged bolt from the clouds down to `ground`, with a few forks.
 pub fn lightning(out: &mut Vec<FxVertex>, eye: Vec3, ground: Vec3, seed: u64) {
     let across = (ground - eye).with_y(0.0).cross(Vec3::Y).normalize_or_zero();
@@ -308,7 +396,6 @@ fn textured_cube(out: &mut Vec<FxVertex>, transform: Mat4, half: f32, light: Vec
         let sign = |bit: usize| if i & bit != 0 { 1.0 } else { -1.0 };
         Vec3::new(sign(1), sign(2), sign(4)) * half
     };
-    let n = texture::HAND_CELLS;
     for (face, (indices, shade)) in BOX_FACES.iter().enumerate() {
         let face_y = match face {
             3 => 1,
@@ -326,15 +413,13 @@ fn textured_cube(out: &mut Vec<FxVertex>, transform: Mat4, half: f32, light: Vec
             bottom.sort_by(|p, q| across(*q).total_cmp(&across(*p)));
             [a, b, c, d] = all;
         }
-        let at = |i: usize, j: usize| {
-            let (i, j) = (i as f32 / n as f32, j as f32 / n as f32);
-            transform.transform_point3(a.lerp(b, i).lerp(d.lerp(c, i), j))
-        };
-        for j in 0..n {
-            for i in 0..n {
-                let color = tint(texture::cube(block, face_y, i, j, n), light * *shade, 255);
-                quad(out, [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)], color, 0.0, 0.0);
+        let corners = [a, b, c, d].map(|p| transform.transform_point3(p));
+        match pack::layer(block, face_y) {
+            Some(layer) => {
+                let color = tint([255; 3], light * *shade, 255);
+                quad(out, corners, color, TILE_KIND, f32::from(layer));
             }
+            None => quad(out, corners, tint(block.appearance(face_y).0, light * *shade, 255), 0.0, 0.0),
         }
     }
 }
@@ -447,10 +532,9 @@ fn grip(out: &mut Vec<FxVertex>, arm: Mat4, light: Vec3, block: Block) {
         tool_model(out, at, light, block);
         items::draw_grip(out, arm, light);
     } else if block.is_goods() {
-        let at = upright(v(-0.012, -0.02, -0.15)) * Mat4::from_rotation_y(0.5);
-        for layer in [-0.008, 0.0, 0.008] {
-            flat_card(out, at * Mat4::from_translation(v(0.0, 0.0, layer)), 0.012, 0.0, light, block);
-        }
+        // Rests on top of the fist.
+        let at = upright(v(-0.02, 0.055, -0.16)) * Mat4::from_rotation_y(-0.35);
+        fitted(out, at, if block.is_vehicle() { 0.26 } else { 0.2 }, light, block);
     } else if block.is_material() {
         let at = upright(v(-0.012, 0.03, -0.155)) * Mat4::from_rotation_y(0.6);
         model::draw_at(out, &named("items"), at, light);
@@ -470,34 +554,57 @@ fn grip(out: &mut Vec<FxVertex>, arm: Mat4, light: Vec3, block: Block) {
 
 /// A block as it is held: with its own model if it has one.
 fn cube(out: &mut Vec<FxVertex>, at: Mat4, half: f32, light: Vec3, block: Block) {
-    let Some(shape) = shape_of(block) else {
+    if !fitted(out, at, half * 2.0, light, block) {
         textured_cube(out, at, half, light, block);
-        return;
-    };
-    let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
-    for &(part, offset) in &shape {
-        for &corner in part.faces.iter().flat_map(|f| &f.corners) {
-            low = low.min(corner + offset);
-            high = high.max(corner + offset);
-        }
-    }
-    let longest = (high - low).max_element().max(1.0);
-    // Long things are let out a little, or they would be too small to make out.
-    let room = if longest > 1.2 { 1.35 } else { 1.0 };
-    let size = Mat4::from_scale(Vec3::splat(half * 2.0 * room / longest));
-    let place = at * size * Mat4::from_translation(-(low + high) / 2.0);
-    for (part, offset) in shape {
-        model::draw_part(out, part, place * Mat4::from_translation(offset), light);
     }
 }
 
-/// The parts a block with a model of its own is made of when seen by itself,
-/// in the hand or as an icon, and where each goes. None for plain cubes.
-pub fn shape_of(block: Block) -> Option<Vec<(&'static model::Part, Vec3)>> {
-    if !block.is_shaped() && block != Block::Cactus {
-        return None;
+/// The model of a block or item with its middle at `at`, a whole block being
+/// `size` across. False if it has none.
+fn fitted(out: &mut Vec<FxVertex>, at: Mat4, size: f32, light: Vec3, block: Block) -> bool {
+    let Some(shape) = shape_of(block) else { return false };
+    let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
+    for (part, place) in &shape {
+        for &corner in part.faces.iter().flat_map(|f| &f.corners) {
+            let corner = place.transform_point3(corner);
+            low = low.min(corner);
+            high = high.max(corner);
+        }
     }
-    let whole = model::model(&block_model(block.base()))?;
+    let longest = (high - low).max_element().max(if block.is_goods() { 0.01 } else { 1.0 });
+    // Long things are let out a little, or they would be too small to make out.
+    let room = if longest > 1.2 { 1.35 } else { 1.0 };
+    let scale = Mat4::from_scale(Vec3::splat(size * room / longest));
+    let middle = at * scale * Mat4::from_translation(-(low + high) / 2.0);
+    for (part, place) in shape {
+        model::draw_part(out, part, middle * place, light);
+    }
+    true
+}
+
+/// The model a block or item is seen as by itself. None for plain cubes and
+/// for the flowers and grass, which are flat pictures in the world too.
+fn model_name(block: Block) -> Option<String> {
+    let block = block.base();
+    Some(match block {
+        Block::Cart => "vehicles/cart".into(),
+        Block::Boat => "vehicles/boat".into(),
+        Block::Motorboat => "vehicles/motorboat".into(),
+        Block::Balloon => "vehicles/balloon".into(),
+        Block::Bow => "weapons/bow".into(),
+        Block::Musket => "weapons/musket".into(),
+        Block::Arrow => "weapons/arrow".into(),
+        Block::Torch => "items/torch".into(),
+        _ if block.is_shaped() || block == Block::Cactus => block_model(block),
+        _ if block.is_item() => format!("items/{}", asset_name(block)),
+        _ => return None,
+    })
+}
+
+/// The parts of the model a block or item is seen as by itself, in the hand
+/// or as an icon, and where each goes.
+pub fn shape_of(block: Block) -> Option<Vec<(&'static model::Part, Mat4)>> {
+    let whole = model::model(&model_name(block)?)?;
     let placed = whole.parts.iter().filter_map(|part| {
         // Two-cell things are laid out at full length.
         let offset = match (block.base(), part.name.as_str()) {
@@ -506,11 +613,31 @@ pub fn shape_of(block: Block) -> Option<Vec<(&'static model::Part, Vec3)>> {
             (Block::Door, "top") => Vec3::Y,
             // A cactus on its own has neither arm nor flower.
             (Block::Cactus, "arm" | "flower") => return None,
+            // Vehicles are new and empty.
+            (Block::Cart | Block::Boat | Block::Motorboat, "cargo") => return None,
             _ => Vec3::ZERO,
         };
-        Some((part, offset))
+        Some((part, Mat4::from_translation(offset)))
     });
     Some(placed.collect())
+}
+
+/// How the model of `block` is turned to have its picture taken from above
+/// the corner between +x and +z.
+pub fn shown(block: Block) -> Mat4 {
+    if !block.is_item() && block != Block::Torch || block.is_vehicle() {
+        return Mat4::IDENTITY;
+    }
+    // The camera sees heights squashed; things shown face on are drawn out.
+    let facing = Mat4::from_scale(Vec3::new(1.0, 1.42, 1.0)) * Mat4::from_rotation_y(0.5);
+    let lean = match block {
+        Block::Musket | Block::Arrow => 0.8,
+        Block::WateringCan => 0.0,
+        _ if block.tool().is_some() => -0.7,
+        Block::Stick | Block::Torch | Block::Wrench => -0.7,
+        _ => 0.0,
+    };
+    facing * Mat4::from_rotation_z(lean)
 }
 
 /// A tool or weapon with its grip at `at` and its handle rising along +y.
@@ -555,8 +682,10 @@ pub fn held_item(out: &mut Vec<FxVertex>, at: Mat4, half: f32, light: Vec3, bloc
         let size = Vec3::splat(half * 6.0);
         let place = at * Mat4::from_rotation_z(-0.5) * Mat4::from_scale(size);
         tool_model(out, place * Mat4::from_translation(Vec3::new(0.0, -0.12, 0.0)), light, block);
-    } else if block.is_plant() || block.is_material() || block.is_goods() {
+    } else if block.is_plant() {
         flat_card(out, at, half * 2.6 / texture::PLANT_CELLS as f32, -1.3, light, block);
+    } else if block.is_item() {
+        fitted(out, at, half * 2.4, light, block);
     } else {
         cube(out, at, half, light, block);
     }

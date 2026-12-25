@@ -2,6 +2,7 @@
 
 pub mod bandits;
 pub mod climate;
+pub mod colony;
 pub mod command;
 pub mod craft;
 pub mod cue;
@@ -24,6 +25,7 @@ mod walk;
 
 pub use cue::Cue;
 pub use inventory::{HOTBAR, Inventory, Mode, SLOTS, Stack};
+pub use session::Gear;
 pub use session::{
     BOUNTY, Buttons, CAN_HOLDS, CHEST_SLOTS, CLEARED, Chest, DOZE, DRAW_SECONDS, Hold, MADE_SHOWN, Made, Market,
     NAP_FADE, NAP_WATCH, Nap, PAID, RELOAD_SECONDS, Session, Trading,

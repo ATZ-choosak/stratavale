@@ -47,7 +47,7 @@ struct Globals {
     weather: [f32; 4],
     /// xyz = held torch, w = on.
     torch: [f32; 4],
-    /// x = moon phase 0..1, y = season, 0 summer to 3 snow.
+    /// x = moon phase 0..1, y = season, 0 summer to 3 snow, z = sight under water.
     moon: [f32; 4],
     waves: [f32; 4],
 }
@@ -58,6 +58,9 @@ pub struct View {
     pub eye: Vec3,
     pub direction: Vec3,
     pub underwater: bool,
+    /// How far one sees under water, and whether through a mask.
+    pub sight: f32,
+    pub masked: bool,
     pub headlamp: bool,
     pub time: f32,
     pub radius: i32,
@@ -152,6 +155,7 @@ pub struct Renderer {
     globals_group: wgpu::BindGroup,
     hand_globals: wgpu::Buffer,
     hand_group: wgpu::BindGroup,
+    icon_group: wgpu::BindGroup,
     shadow_view: wgpu::TextureView,
     shadow_layout: wgpu::BindGroupLayout,
     compare_sampler: wgpu::Sampler,
@@ -227,6 +231,10 @@ impl Renderer {
             entry(0, Stage::FRAGMENT, sampled(wgpu::TextureSampleType::Depth)),
             entry(1, Stage::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
         ]);
+        let icon_layout = layout(&[
+            entry(0, Stage::FRAGMENT, sampled(FILTERED)),
+            entry(1, Stage::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+        ]);
         let layouts = Layouts {
             water: layout(&[
                 entry(0, Stage::FRAGMENT, sampled(FILTERED)),
@@ -269,9 +277,13 @@ impl Renderer {
             ..Default::default()
         });
 
+        let icons = item_icons(&device, &queue);
+        let icon_resources = [wgpu::BindingResource::TextureView(&icons), wgpu::BindingResource::Sampler(&sampler)];
+        let icon_group = group(&device, &icon_layout, &icon_resources);
+
         let chunk_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint8x4, 2 => Uint8x4];
         let fx_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4, 2 => Float32x4];
-        let ui_attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Unorm8x4];
+        let ui_attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Unorm8x4, 2 => Float32x2];
         let line_attributes = wgpu::vertex_attr_array![0 => Float32x3];
         fn vertex(stride: usize, attributes: &[wgpu::VertexAttribute]) -> Option<wgpu::VertexBufferLayout<'_>> {
             Some(wgpu::VertexBufferLayout {
@@ -431,6 +443,7 @@ impl Renderer {
                 Recipe {
                     vs: "vs_ui",
                     fs: Some("fs_ui"),
+                    layouts: &[&icon_layout],
                     buffer: vertex(size_of::<UiVertex>(), &ui_attributes),
                     target: format,
                     blend: alpha,
@@ -455,6 +468,7 @@ impl Renderer {
             globals_group,
             hand_globals,
             hand_group,
+            icon_group,
             shadow_view,
             shadow_layout,
             compare_sampler,
@@ -573,19 +587,24 @@ impl Renderer {
             fog: [reach * 0.65, reach * 0.95, self.size.0 as f32, self.size.1 as f32],
             weather: [sky.snow_cover, sky.wind, radius, taps as f32],
             torch: view.torch.map_or([0.0; 4], |p| vec(p, 1.0)),
-            moon: [sky.moon_phase, sky.season, 0.0, 0.0],
+            moon: [sky.moon_phase, sky.season, view.sight, 0.0],
             waves: frame.waves.map_or([0.0; 4], |w| [w.origin.x, w.origin.y, w.level, 1.0]),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         // The hand lives in camera space, so it needs only the lens.
         globals.view_proj = projection(HAND_FOV, aspect, 10.0).to_cols_array_2d();
+        // No fog comes between it and the eye.
+        globals.camera = vec(Vec3::ZERO, view.time);
+        globals.zenith[3] = 0.0;
+        (globals.fog[0], globals.fog[1]) = (1e6, 2e6);
         self.queue.write_buffer(&self.hand_globals, 0, bytemuck::bytes_of(&globals));
         // Where the sun falls on the screen, for the lens flare.
         let sun = view_proj * sky.sun_direction.extend(0.0);
         let ahead = sun.w > 0.0;
         let at = if ahead { [sun.x / sun.w * 0.5 + 0.5, 0.5 - sun.y / sun.w * 0.5] } else { [0.0; 2] };
         let flare = if ahead { view.flare } else { 0.0 };
-        let post = [view.time, flag(view.underwater), view.heat, 0.0, at[0], at[1], flare, aspect];
+        let wet = if view.underwater && view.masked { 2.0 } else { flag(view.underwater) };
+        let post = [view.time, wet, view.heat, 0.0, at[0], at[1], flare, aspect];
         self.queue.write_buffer(&self.post_uniform, 0, bytemuck::cast_slice(&post));
         view_proj
     }
@@ -748,6 +767,7 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             if let Some(buffer) = &ui {
                 pass.set_pipeline(&p.ui);
+                pass.set_bind_group(0, &self.icon_group, &[]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..frame.ui.len() as u32, 0..1);
             }

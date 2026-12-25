@@ -1,6 +1,7 @@
 //! Everything that turns the world into pictures.
 
 pub mod fx;
+pub mod icons;
 pub mod model;
 pub mod models;
 pub mod pack;

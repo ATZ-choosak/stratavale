@@ -27,7 +27,7 @@ impl App {
             Screen::Create => self.set_screen(Screen::Worlds),
             Screen::Settings => self.set_screen(self.settings_return),
             Screen::Controls => self.set_screen(Screen::Settings),
-            Screen::Paused | Screen::Inventory | Screen::Crafting | Screen::Cargo | Screen::Trade => {
+            Screen::Paused | Screen::Inventory | Screen::Crafting | Screen::Cargo | Screen::Trade | Screen::Colony => {
                 self.set_screen(Screen::Playing)
             }
             Screen::Achievements => self.set_screen(Screen::Paused),
@@ -153,6 +153,13 @@ impl App {
                 self.command(Deed::Deliver(index));
             }
             Action::NextSeason => self.environment.skip_season(),
+            Action::Invite => {
+                self.command(Deed::Invite);
+                self.session.look_over(&self.world);
+            }
+            Action::NextJob(index) => {
+                self.command(Deed::NextJob(index));
+            }
         }
     }
 
@@ -265,7 +272,7 @@ impl App {
                 Some(Bind::View) => self.perspective = self.perspective.next(),
                 Some(Bind::Inventory) => match self.screen {
                     Screen::Playing => self.set_screen(Screen::Inventory),
-                    Screen::Inventory | Screen::Crafting | Screen::Cargo | Screen::Trade => {
+                    Screen::Inventory | Screen::Crafting | Screen::Cargo | Screen::Trade | Screen::Colony => {
                         self.set_screen(Screen::Playing)
                     }
                     _ => {}

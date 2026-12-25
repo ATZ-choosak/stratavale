@@ -1,0 +1,3 @@
+newmtl glowing_polyp
+Kd 1 1 1
+map_Kd glowing_polyp.png

@@ -1,18 +1,12 @@
-//! The block textures, computed on the CPU for icons and held items. The
-//! rules match the ones in `shader.wgsl`, so an icon looks like its block.
+//! The built-in pictures of block faces and of the plants drawn as cards.
 
 use crate::graphics::pack;
 use crate::world::block::{
     Block, GRASS_TOP, MAT_BARK, MAT_BENCH, MAT_CACTUS, MAT_DIRT, MAT_FURNACE, MAT_GLASS, MAT_GLOW, MAT_GRASS_SIDE,
     MAT_GRAVEL, MAT_LEAVES, MAT_ORE, MAT_PLANKS, MAT_RINGS, MAT_SAND, MAT_SANDSTONE, MAT_SLATE, MAT_SNOW, MAT_SOIL,
-    MAT_STONE, MAT_TURF, Tool,
+    MAT_STONE, MAT_TURF,
 };
-use crate::world::crops::{Crop, Shape};
 
-/// Cells along one edge of a cube face in an icon.
-pub const FACE_CELLS: usize = 8;
-/// Cells along one edge of a cube held in the hand.
-pub const HAND_CELLS: usize = 16;
 /// Pixels along one edge of a plant picture.
 pub const PLANT_CELLS: usize = 16;
 
@@ -493,6 +487,46 @@ fn building(block: Block, px: i32, py: i32, side: bool, color: [u8; 3]) -> Optio
         Block::SolarPanel if edge => [168, 174, 184],
         Block::SolarPanel if px % 5 == 0 || py % 5 == 0 => [140, 160, 200],
         Block::SolarPanel => scale(color, 0.85 + (px + py) as f32 * 0.012),
+        Block::CoralRock => {
+            // Pores and lumps in a warm crust.
+            let lumps = patchy(px, py, 4, 31);
+            if hash3(px, py, 12) > 0.93 {
+                scale(color, 0.55)
+            } else if lumps > 0.62 && hash3(px / 2, py / 2, 8) > 0.5 {
+                [240, 186, 120]
+            } else {
+                scale(color, 0.8 + 0.4 * lumps)
+            }
+        }
+        Block::TideBrick => {
+            let wall = courses(8, 8, scale(color, 0.62));
+            // Weed creeps along the joints.
+            if py % 8 == 1 && hash3(px, py, 4) > 0.55 { [66, 124, 92] } else { wall }
+        }
+        Block::TideTile => {
+            // Overlapping scales.
+            let row = py / 4;
+            let (x, y) = ((px + row % 2 * 4) % 8, py % 4);
+            let rim = (x - 4).abs() + 3 - y;
+            let rim = rim == 4 || rim == 5 && y == 0;
+            if rim { scale(color, 1.5) } else { scale(color, 0.8 + 0.1 * y as f32) }
+        }
+        Block::ShellColumn if side => {
+            let flute = [0.7, 0.9, 1.05, 1.1][px as usize % 4];
+            if !(2..=13).contains(&py) {
+                scale([214, 178, 120], 1.0 - 0.15 * (py % 2) as f32)
+            } else {
+                scale(color, flute)
+            }
+        }
+        Block::ShellColumn => {
+            let (dx, dy) = (px as f32 - 7.5, py as f32 - 7.5);
+            // The whorl of a shell.
+            let turn = dy.atan2(dx) / std::f32::consts::TAU * 4.0 + dx.hypot(dy);
+            scale(color, if turn.rem_euclid(4.0) < 1.2 { 0.76 } else { 1.0 })
+        }
+        Block::TideLamp if edge || px + py == 15 || px == py => [196, 160, 90],
+        Block::TideLamp => scale(color, 1.12 - ((px - 7).abs() + (py - 7).abs()) as f32 * 0.02),
         Block::Pipes => {
             let across = if side { py % 8 } else { px % 8 };
             let joint = if side { px == 4 || px == 5 } else { py == 4 || py == 5 };
@@ -501,45 +535,6 @@ fn building(block: Block, px: i32, py: i32, side: bool, color: [u8; 3]) -> Optio
         }
         _ => return None,
     })
-}
-
-/// A speckled egg in the colours of what comes out of it.
-fn egg(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
-    let (color, _) = block.appearance(0);
-    let (x, y) = (px as f32 - 7.5, py as f32 - 7.0);
-    // Narrower toward the top.
-    let wide = 5.2 - y.max(0.0) * 0.22;
-    let d = (x / wide).powi(2) + (y / 6.6).powi(2);
-    if d > 1.0 {
-        return None;
-    }
-    let shade = if d > 0.7 {
-        0.7
-    } else if x < -1.0 && y > 1.0 {
-        1.2
-    } else {
-        1.0
-    };
-    let spot = hash3(px as i32 / 2, py as i32 / 2, block as i32) > 0.68;
-    Some(scale(if spot { scale(color, 0.55) } else { color }, shade))
-}
-
-/// A hull with an engine hung off its stern.
-fn motorboat(px: usize, py: usize) -> Option<[u8; 3]> {
-    if (10..=12).contains(&py) && (1..=4).contains(&px) {
-        return Some([104, 108, 120]);
-    }
-    if (2..10).contains(&py) && px == 2 {
-        return Some([72, 74, 84]);
-    }
-    if (1..=3).contains(&py) && (1..=3).contains(&px) {
-        return Some([196, 150, 80]);
-    }
-    let low = 4 + 3_usize.saturating_sub(py);
-    if (4..=8).contains(&py) && px >= low.min(5) && px + 8 <= 15 + py.min(8) {
-        return Some(if py == 8 { [170, 122, 78] } else { [132, 86, 52] });
-    }
-    None
 }
 
 /// The faces of the parts vehicles are built from.
@@ -585,484 +580,25 @@ fn part_face(block: Block, px: i32, py: i32, color: [u8; 3]) -> [u8; 3] {
     }
 }
 
-/// Colour of one cell of a cube face, for icons and held blocks. `face_y` is
-/// the y part of the normal; `u` runs rightwards and `v` downwards, both below
-/// `cells`.
-pub fn cube(block: Block, face_y: i32, u: usize, v: usize, cells: usize) -> [u8; 3] {
-    // The pixel in the middle of the cell.
-    let pixel = |i: usize| (i * TEXELS + TEXELS / 2) / cells;
+/// One pixel of a cube face, for icons. `face_y` is the y part of the normal;
+/// `x` runs rightwards and `row` downwards.
+pub fn cube(block: Block, face_y: i32, x: usize, row: usize) -> [u8; 3] {
     let Some(layer) = pack::layer(block, face_y) else {
         return block.appearance(face_y).0;
     };
-    let [r, g, b, a] = pack::get().face(layer, pixel(u), pixel(v));
-    // Icons cannot be see-through, so a gap is only darker.
+    let [r, g, b, a] = pack::get().face(layer, x, row);
+    // Icons are not see-through, so a gap is only darker.
     if a < 128 { scale(block.appearance(face_y).0, 0.6) } else { [r, g, b] }
 }
 
-/// One pixel of a flat picture (a plant or an item), `py` counted from the
+/// One pixel of a flat picture of a plant, `py` counted from the
 /// ground; None is empty.
 pub fn flat(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
     pack::get().item(block, px, TEXELS - 1 - py)
 }
-/// A pail with a handle, showing what it holds.
-fn bucket(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
-    let dx = px as f32 - 7.5;
-    if (2..=10).contains(&py) {
-        let half = 3.5 + ((py - 2) / 3) as f32;
-        if dx.abs() > half {
-            return None;
-        }
-        let content = match block {
-            Block::WaterBucket => Some([64, 140, 230]),
-            Block::LavaBucket => Some([250, 122, 28]),
-            _ => Some([74, 82, 94]),
-        };
-        if (8..=9).contains(&py) && dx.abs() < half - 1.0 {
-            return content;
-        }
-        let metal = if py == 10 {
-            [226, 232, 240]
-        } else if dx.abs() > half - 1.0 || py == 2 {
-            [96, 104, 118]
-        } else if dx < -1.0 {
-            [196, 204, 214]
-        } else {
-            [156, 164, 178]
-        };
-        return Some(metal);
-    }
-    let above = py as f32 - 10.0;
-    let reach = dx.hypot(above * 1.25);
-    (above > 0.0 && (4.8..=6.2).contains(&reach)).then_some([120, 126, 138])
-}
 
-/// A stick with a flame on top.
-fn torch(px: usize, py: usize) -> Option<[u8; 3]> {
-    let dx = px as f32 - 7.5;
-    if py < 9 {
-        return (dx.abs() < 1.0).then_some(if dx < 0.0 { [164, 120, 76] } else { [126, 90, 56] });
-    }
-    let (half, color) = match py {
-        9 => (1.5, [226, 96, 30]),
-        10 | 11 => (2.5, [250, 150, 40]),
-        12 => (1.5, [255, 200, 70]),
-        13 => (1.0, [255, 236, 150]),
-        _ => return None,
-    };
-    let core = dx.abs() < 1.0 && (10..=11).contains(&py);
-    (dx.abs() <= half).then_some(if core { [255, 236, 150] } else { color })
-}
-
-/// Cuts of meat: a lump with fat round the edge and a bone, or a fish fillet.
-fn meat(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
-    let (color, _) = block.appearance(0);
-    let (dx, dy) = (px as f32 - 7.5, py as f32 - 7.0);
-    // Turned a little, so it does not look like a ball.
-    let (x, y) = (dx * 0.87 + dy * 0.5, dy * 0.87 - dx * 0.5);
-    let fish = block == Block::RawFish;
-    let (wide, high) = if fish { (7.2, 3.6) } else { (6.4, 4.8) };
-    let d = (x / wide).powi(2) + (y / high).powi(2);
-    if d > 1.0 {
-        return None;
-    }
-    if d > 0.68 {
-        return Some(if fish { [150, 110, 110] } else { [244, 222, 200] });
-    }
-    if !fish && (x + 2.5).hypot(y) < 1.6 {
-        return Some([252, 244, 228]);
-    }
-    if fish && ((x * 0.8 + y).rem_euclid(3.0)) < 0.7 {
-        return Some([246, 206, 186]);
-    }
-    Some(scale(color, 0.85 + 0.3 * hash3(px as i32, py as i32, block as i32)))
-}
-
-/// Sticks, bars of metal, picks and axes. Handles stand upright in the middle
-/// so they can be gripped.
-fn gear(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
-    const HANDLE: [u8; 3] = [146, 104, 64];
-    const DARK: [u8; 3] = [108, 76, 48];
-    let (head, _) = block.appearance(0);
-    let handle = (px == 7 || px == 8).then_some(if px == 7 { HANDLE } else { DARK });
-    if block == Block::Stick {
-        return handle.filter(|_| (1..=13).contains(&py));
-    }
-    if matches!(block, Block::CopperIngot | Block::IronIngot) {
-        // A bar, narrower on top.
-        let inset = py.saturating_sub(5);
-        let inside = (5..=9).contains(&py) && (2 + inset..=13 - inset).contains(&px);
-        return inside.then(|| {
-            scale(
-                head,
-                if py == 9 {
-                    1.18
-                } else if py == 5 {
-                    0.7
-                } else {
-                    1.0
-                },
-            )
-        });
-    }
-    let shaded = |light: bool| Some(scale(head, if light { 1.12 } else { 0.82 }));
-    if block.is_goods() {
-        return goods(block, px, py);
-    }
-    match block.tool()?.0 {
-        Tool::Pick => {
-            // A curved head across the top of the handle.
-            let dx = (px as f32 - 7.5).abs();
-            let top = 14.0 - dx * dx / 11.0;
-            if dx < 7.0 && (py as f32) <= top && (py as f32) > top - 2.6 {
-                return shaded((py as f32) > top - 1.3);
-            }
-        }
-        Tool::Hoe => {
-            // A flat blade bent over to one side.
-            if (8..=12).contains(&px) && (12..=13).contains(&py) {
-                return shaded(py == 13);
-            }
-            if (11..=12).contains(&px) && (9..=11).contains(&py) {
-                return shaded(false);
-            }
-        }
-        Tool::Can => return can(px, py).map(|light| scale(head, light)),
-        Tool::Bow | Tool::Gun => return weapon_icon(block, px, py),
-        Tool::Axe => {
-            // A blade on one side, widening outward.
-            if (8..=13).contains(&px) && py.abs_diff(11) <= 1 + (px - 8) / 2 {
-                return shaded(px >= 12);
-            }
-            if (5..=6).contains(&px) && (10..=12).contains(&py) {
-                return shaded(false);
-            }
-        }
-    }
-    handle.filter(|_| py <= 13)
-}
-
-/// The bow and musket, drawn by hand: rows from the top.
-fn weapon_icon(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
-    const MUSKET: [&str; 16] = [
-        "..............s.",
-        ".............mM.",
-        "............mMw.",
-        "...........bbw..",
-        "..........mMw...",
-        ".........mMw....",
-        "........bbw.....",
-        ".....k.mMw......",
-        ".....kkMw.......",
-        ".....mmmw.......",
-        "....wWbtt.......",
-        "...wWd.t........",
-        "..wWWd..........",
-        ".wWWd...........",
-        "bWWd............",
-        ".bd.............",
-    ];
-    const BOW: [&str; 16] = [
-        "................",
-        ".........wwwwd..",
-        ".......wWWdddds.",
-        "......wWd....s..",
-        ".....wWd....s...",
-        "....wWd....s....",
-        "...wWd....s.....",
-        "..gbg....s......",
-        "..gGg...s.......",
-        ".wbg...s........",
-        ".wWd..s.........",
-        ".wd..s..........",
-        ".wd.s...........",
-        ".wds............",
-        "..s.............",
-        "................",
-    ];
-    let gun = block == Block::Musket;
-    let row = if gun { MUSKET[15 - py] } else { BOW[15 - py] };
-    Some(match row.as_bytes()[px] {
-        b'M' => [190, 196, 208],
-        b'm' => [100, 106, 122],
-        b'k' => [62, 64, 74],
-        b'W' => [170, 118, 70],
-        b'w' => [132, 88, 52],
-        b'd' => [88, 58, 36],
-        b'b' => [214, 172, 80],
-        b't' => [150, 122, 70],
-        b'g' => [70, 46, 34],
-        b'G' => [104, 70, 48],
-        // Brass bead on the gun, the string on the bow.
-        b's' if gun => [240, 204, 100],
-        b's' => [232, 224, 200],
-        _ => return None,
-    })
-}
-
-/// The wheel, cart and boat, drawn by hand: rows from the top.
-fn vehicle_icon(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
-    const WHEEL: [&str; 16] = [
-        "................",
-        ".....dWWWWd.....",
-        "...dWWddddWWd...",
-        "..dWd..w...dWd..",
-        "..Wd.w.w..w.dW..",
-        ".dW...www...dWd.",
-        ".Wd....w.....dW.",
-        ".WwwwwbbbwwwwwW.",
-        ".Wd....bb....dW.",
-        ".dW...www...dWd.",
-        "..Wd.w.w.w..dW..",
-        "..dWd..w...dWd..",
-        "...dWWddddWWd...",
-        ".....dWWWWd.....",
-        "................",
-        "................",
-    ];
-    const CART: [&str; 16] = [
-        "................",
-        "................",
-        "................",
-        ".WWWWWWWWWW.....",
-        ".WdwwdwwdwW.....",
-        ".WwwwwwwwwW.....",
-        ".WdwwdwwdwWdd...",
-        ".WWWWWWWWWW..dd.",
-        ".ddddddddddd...d",
-        "...dWWd.........",
-        "..dWwwWd........",
-        "..WwbbwW........",
-        "..WwbbwW........",
-        "..dWwwWd........",
-        "...dWWd.........",
-        "................",
-    ];
-    const BOAT: [&str; 16] = [
-        "................",
-        "................",
-        "................",
-        "..........W.....",
-        ".........Wd.....",
-        "........Wd......",
-        ".WW....Wd....WW.",
-        ".dWWWWWWWWWWWWd.",
-        "..wwwwWdwwwwww..",
-        "..dddWddddddddd.",
-        "...wwwwwwwwww...",
-        "....dddddddd....",
-        "...wW...........",
-        "................",
-        "................",
-        "................",
-    ];
-    let art = match block {
-        Block::Cart => CART,
-        Block::Boat => BOAT,
-        _ => WHEEL,
-    };
-    Some(match art[15 - py].as_bytes()[px] {
-        b'W' => [170, 118, 70],
-        b'w' => [132, 88, 52],
-        b'd' => [88, 58, 36],
-        b'b' => [186, 192, 204],
-        _ => return None,
-    })
-}
-
-/// A watering can seen from the side: brightness, or None outside it.
-fn can(px: usize, py: usize) -> Option<f32> {
-    let (x, y) = (px as i32, py as i32);
-    let body = (2..=9).contains(&x) && (2..=9).contains(&y);
-    if body {
-        return Some(if y == 9 || y == 2 {
-            0.65
-        } else if x < 5 {
-            1.2
-        } else {
-            1.0
-        });
-    }
-    let handle = (y == 13 && (3..=8).contains(&x)) || ((10..=12).contains(&y) && (x == 3 || x == 8));
-    let spout = (10..=13).contains(&x) && y == x - 5;
-    let rose = (13..=14).contains(&x) && (8..=11).contains(&y);
-    (handle || spout || rose).then_some(if rose { 1.25 } else { 0.72 })
-}
-
-/// Produce and other goods: the colour of one pixel, None outside the shape.
-fn goods(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
-    const LEAF: [u8; 3] = [92, 130, 62];
-    let (x, y) = (px as f32 - 7.5, py as f32 - 7.5);
-    let round = |dx: f32, dy: f32, w: f32, h: f32| ((x - dx) / w).powi(2) + ((y - dy) / h).powi(2) <= 1.0;
-    let (color, _) = block.appearance(0);
-    // Lit from the left, with a little roughness.
-    let body = |lit: bool| {
-        let grain = 0.92 + 0.16 * hash3(px as i32, py as i32, block as i32);
-        Some(scale(color, grain * if lit { 1.14 } else { 0.84 }))
-    };
-    let lit = x < 0.5;
-    match block {
-        // An open jaw at one end of a slanting shank, a ring at the other.
-        Block::Wrench => {
-            let (along, across) = ((x + y) * 0.707, (x - y) * 0.707);
-            let shank = across.abs() < 1.4 && along.abs() < 6.0;
-            let jaw = round(3.8, 3.8, 3.6, 3.6) && !(across.abs() < 1.3 && along > 4.6);
-            let tail = round(-4.2, -4.2, 2.8, 2.8) && !round(-4.2, -4.2, 1.2, 1.2);
-            (shank || jaw || tail).then(|| body(lit))?
-        }
-        // Sacks of feed, tied at the neck.
-        Block::Compost | Block::FishMeal => {
-            if (10.0..12.0).contains(&(y + 7.5)) && x.abs() < 3.0 {
-                return Some([186, 164, 118]);
-            }
-            (round(0.0, -2.0, 5.5, 5.5) || (x.abs() < 2.5 && (3.0..7.0).contains(&y))).then(|| body(lit))?
-        }
-        // Body and sleeves.
-        Block::Coat => ((x.abs() < 3.5 && (-6.0..6.0).contains(&y)) || (x.abs() < 6.5 && (1.0..6.0).contains(&y)))
-            .then(|| body(lit))?,
-        Block::BakedPotato => round(0.0, 0.0, 6.0, 4.5).then(|| body(lit))?,
-        Block::WoodWheel | Block::Cart | Block::Boat => vehicle_icon(block, px, py),
-        // A coil of cord.
-        Block::Rope => {
-            let ring = |dy: f32| round(0.0, dy, 6.0, 3.0) && !round(0.0, dy, 3.2, 1.2);
-            (ring(-2.0) || ring(1.0)).then(|| body(!(px + py).is_multiple_of(3)))?
-        }
-        Block::Gunpowder => (y < 1.0 && x.abs() < (2.0 - y) * 0.85 && y > -5.0).then(|| body(lit))?,
-        // Shaft, point and feathers.
-        Block::Arrow => {
-            if y > 3.0 {
-                return (x.abs() < (7.5 - y) * 0.6).then_some([164, 166, 174]);
-            }
-            if y < -3.0 && x.abs() < 3.0 && x.abs() + y < -3.0 {
-                return Some([228, 226, 214]);
-            }
-            (x.abs() < 0.9).then(|| body(lit))?
-        }
-        Block::Bullet => (round(-2.5, -2.0, 2.6, 2.6) || round(2.5, -1.0, 2.6, 2.6) || round(0.0, 2.5, 2.6, 2.6))
-            .then(|| body(lit))?,
-        // A skin stretched out, legs at the corners.
-        Block::Hide => {
-            let legs = x.abs() > 3.0 && y.abs() > 3.0 && x.abs() < 6.5 && y.abs() < 6.5;
-            (round(0.0, 0.0, 4.8, 6.0) || legs).then(|| body(lit))?
-        }
-        Block::FurCoat => {
-            let coat = (x.abs() < 3.5 && (-7.0..6.0).contains(&y)) || (x.abs() < 6.5 && (0.0..6.0).contains(&y));
-            if coat && y > 3.0 && x.abs() < 3.5 {
-                return Some([222, 206, 176]);
-            }
-            coat.then(|| body(lit))?
-        }
-        _ => {
-            let crop = block.planting()?;
-            let stalk = x.abs() < 1.0 && (3.0..7.5).contains(&y);
-            match crop {
-                Crop::Rice => {
-                    (round(0.0, -3.0, 6.0, 3.5) && !(px * 3 + py * 5).is_multiple_of(7)).then(|| body(lit))?
-                }
-                Crop::Corn => {
-                    if round(-3.0, -3.0, 1.6, 5.0) || round(3.0, -3.0, 1.6, 5.0) {
-                        return Some(LEAF);
-                    }
-                    (round(0.0, 0.5, 3.0, 7.0) && !(px + py).is_multiple_of(4)).then(|| body(lit))?
-                }
-                Crop::Carrot => {
-                    if y > 3.0 {
-                        return (round(-2.0, 5.5, 1.2, 2.5) || round(1.0, 6.0, 1.2, 2.5)).then_some(LEAF);
-                    }
-                    (x.abs() < (y + 8.0) * 0.32).then(|| body(lit))?
-                }
-                Crop::Chili => {
-                    if stalk {
-                        return Some(LEAF);
-                    }
-                    round(x.signum() * 0.0 + (3.0 - y) * 0.22, -1.0, 2.0, 5.5).then(|| body(lit))?
-                }
-                Crop::Eggplant => {
-                    if round(0.0, 4.0, 3.0, 2.0) || stalk {
-                        return Some(LEAF);
-                    }
-                    (round(0.0, -2.0, 4.0, 5.0) || round(0.0, 1.0, 2.5, 3.0)).then(|| body(lit))?
-                }
-                Crop::LongBean | Crop::Lemongrass => {
-                    let blade = [-4.0, 0.0, 4.0].iter().any(|&o| (x - o - y * 0.15).abs() < 1.0);
-                    (blade && y.abs() < 7.0).then(|| body(lit))?
-                }
-                Crop::Banana => {
-                    let bend = (x * x) / 14.0 - 2.0;
-                    (x.abs() < 6.5 && y >= bend - 2.0 && y < bend + 1.8).then(|| body(y < bend))?
-                }
-                Crop::Onion | Crop::Garlic => {
-                    if stalk {
-                        return Some([184, 172, 120]);
-                    }
-                    (round(0.0, -2.0, 5.0, 4.5) || (x.abs() < 1.5 && (0.0..4.0).contains(&y)))
-                        .then(|| body(lit && !px.is_multiple_of(3)))?
-                }
-                Crop::Strawberry => {
-                    if round(0.0, 4.0, 4.0, 1.6) {
-                        return Some(LEAF);
-                    }
-                    let seed = (px * 2 + py * 3).is_multiple_of(7);
-                    (y < 4.0 && x.abs() < (y + 8.0) * 0.55)
-                        .then(|| if seed { Some([232, 204, 120]) } else { body(lit) })?
-                }
-                Crop::Papaya => round(0.0, -1.0, 4.0, 6.5).then(|| body(lit))?,
-                _ => match crop.shape() {
-                    Shape::Gourd => {
-                        if stalk {
-                            return Some([116, 92, 60]);
-                        }
-                        (round(-2.5, -1.0, 4.2, 5.0) || round(2.5, -1.0, 4.2, 5.0)).then(|| body(px % 4 < 2))?
-                    }
-                    Shape::Head => round(0.0, 0.0, 6.0, 5.5).then(|| body((px + py * 2) % 5 < 2))?,
-                    Shape::Mushroom => {
-                        if x.abs() < 2.0 && (-6.0..1.0).contains(&y) {
-                            return Some([222, 208, 184]);
-                        }
-                        (round(0.0, 2.0, 6.5, 4.5) && y >= 1.0).then(|| body(lit))?
-                    }
-                    Shape::Clump => {
-                        let leaf = round(-3.0, 2.0, 2.5, 3.0) || round(3.0, 1.0, 2.5, 3.0) || round(0.0, 4.0, 2.5, 3.0);
-                        if !leaf && x.abs() < 1.0 && y < 3.0 && y > -7.0 {
-                            return Some([150, 160, 90]);
-                        }
-                        leaf.then(|| body(lit))?
-                    }
-                    Shape::Root => round(0.0, 0.0, 6.0, 4.5).then(|| body(lit))?,
-                    Shape::Bush if crop == Crop::Cotton => {
-                        (round(-3.0, 0.0, 3.5, 3.5) || round(3.0, 0.0, 3.5, 3.5) || round(0.0, 3.0, 3.5, 3.5))
-                            .then(|| body(lit))?
-                    }
-                    _ => {
-                        if round(0.0, 4.5, 3.0, 1.2) || stalk {
-                            return Some(LEAF);
-                        }
-                        round(0.0, -1.0, 5.5, 5.0).then(|| body(lit))?
-                    }
-                },
-            }
-        }
-    }
-}
-/// The built-in picture of a plant or an item, `py` counted from the ground.
+/// The built-in picture of a flower or grass, `py` counted from the ground.
 pub fn drawn_item(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
-    if block == Block::Torch {
-        return torch(px, py);
-    }
-    if block.is_egg() {
-        return egg(block, px, py);
-    }
-    if block == Block::Motorboat {
-        return motorboat(px, py);
-    }
-    if block.tool().is_some() || block.is_material() || block.is_goods() {
-        return gear(block, px, py);
-    }
-    if block.is_meat() {
-        return meat(block, px, py);
-    }
-    if block.is_bucket() {
-        return bucket(block, px, py);
-    }
     let (color, _) = block.appearance(0);
     if block == Block::TallGrass {
         let blade = hash3(px as i32, 3, 8);
@@ -1094,7 +630,7 @@ mod tests {
             let filled = (0..256).filter(|i| flat(block, i % 16, i / 16).is_some()).count();
             assert!((20..200).contains(&filled), "{block:?} {filled}");
         }
-        let (top, bottom) = (cube(Block::Grass, 0, 3, 0, 8), cube(Block::Grass, 0, 3, 7, 8));
+        let (top, bottom) = (cube(Block::Grass, 0, 7, 0), cube(Block::Grass, 0, 7, 15));
         assert!(top[1] > top[0] && bottom[0] > bottom[1], "{top:?} {bottom:?}");
     }
 }

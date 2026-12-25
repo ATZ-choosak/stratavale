@@ -1,0 +1,3 @@
+newmtl kelp
+Kd 1 1 1
+map_Kd kelp.png

@@ -12,6 +12,7 @@ use crate::noise::{Perlin, hash};
 use crate::world::block::Block;
 use crate::world::camp::{self, Camp};
 use crate::world::chunk::{Chunk, ChunkPos, HEIGHT, SEA_LEVEL, SIZE};
+use crate::world::deep::{self, Hold};
 use crate::world::village::{self, CELL, RADIUS, Village};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -90,6 +91,7 @@ pub struct WorldGen {
     /// Villages already looked for, by cell.
     villages: Mutex<HashMap<(i32, i32), Option<Village>>>,
     camps: Mutex<HashMap<(i32, i32), Option<Camp>>>,
+    holds: Mutex<HashMap<(i32, i32), Option<Hold>>>,
     spawn: OnceLock<(i32, i32)>,
 }
 
@@ -120,6 +122,7 @@ impl WorldGen {
             detail: p(9),
             villages: Mutex::default(),
             camps: Mutex::default(),
+            holds: Mutex::default(),
             spawn: OnceLock::new(),
         }
     }
@@ -163,6 +166,22 @@ impl WorldGen {
     pub fn camps_around(&self, x: i32, z: i32, reach: i32) -> Vec<Camp> {
         let cells = |v: i32| (v - reach).div_euclid(CELL)..=(v + reach).div_euclid(CELL);
         cells(z).flat_map(|cz| cells(x).map(move |cx| (cx, cz))).filter_map(|c| self.camp_in(c)).collect()
+    }
+
+    /// The town of the sunken kingdom in one cell of the map. Every world has
+    /// them: they change nothing above the sea floor.
+    fn hold_in(&self, cell: (i32, i32)) -> Option<Hold> {
+        if let Some(&known) = self.holds.lock().unwrap().get(&cell) {
+            return known;
+        }
+        let found = deep::find(self, self.seed, cell);
+        self.holds.lock().unwrap().insert(cell, found);
+        found
+    }
+
+    pub fn holds_around(&self, x: i32, z: i32, reach: i32) -> Vec<Hold> {
+        let cells = |v: i32| (v - reach).div_euclid(CELL)..=(v + reach).div_euclid(CELL);
+        cells(z).flat_map(|cz| cells(x).map(move |cx| (cx, cz))).filter_map(|c| self.hold_in(c)).collect()
     }
 
     pub fn column(&self, x: i32, z: i32) -> Column {
@@ -304,11 +323,8 @@ impl WorldGen {
             let top = y == h;
             return match col.biome {
                 Biome::Ocean => {
-                    if h < SEA_LEVEL - 9 {
-                        Block::Gravel
-                    } else {
-                        Block::Sand
-                    }
+                    let bare = self.detail.noise2(x as f64 / 17.0, z as f64 / 17.0) > 0.12;
+                    if h < SEA_LEVEL - 9 && (bare || !top) { Block::Gravel } else { Block::Sand }
                 }
                 Biome::Beach => Block::Sand,
                 Biome::Desert => Block::Sand,
@@ -391,11 +407,13 @@ impl WorldGen {
     pub fn generate(&self, pos: ChunkPos) -> Chunk {
         let mut chunk = Chunk::empty();
         let (ox, oz) = (pos.0 * SIZE, pos.1 * SIZE);
+        let mut columns = Vec::with_capacity((SIZE * SIZE) as usize);
 
         for lz in 0..SIZE {
             for lx in 0..SIZE {
                 let (x, z) = (ox + lx, oz + lz);
                 let col = self.column(x, z);
+                columns.push(col);
                 for y in 0..=col.height {
                     let block = if self.is_cave(x, y, z, col.height) {
                         if y <= LAVA_LEVEL { Block::Lava } else { Block::Air }
@@ -414,7 +432,22 @@ impl WorldGen {
         let villages = self.villages_around(mx, mz, SIZE + RADIUS);
         let camps = self.camps_around(mx, mz, SIZE + camp::RADIUS);
         self.plant(&mut chunk, pos, &villages, &camps);
-        self.cover(&mut chunk, pos);
+        self.cover(&mut chunk, pos, &columns);
+        self.seabed(&mut chunk, pos, &columns);
+        for hold in self.holds_around(mx, mz, SIZE + deep::RADIUS) {
+            deep::blueprint(self, &hold, &mut |p: IVec3, block| {
+                let (lx, lz) = (p.x - ox, p.z - oz);
+                if (0..SIZE).contains(&lx) && (0..SIZE).contains(&lz) && (1..HEIGHT).contains(&p.y) {
+                    // Whatever grew there has nothing left to stand on.
+                    let mut above = p.y + 1;
+                    while !block.is_solid() && above < HEIGHT && chunk.get(lx, above, lz).is_sea_life() {
+                        chunk.set(lx, above, lz, Block::Water);
+                        above += 1;
+                    }
+                    chunk.set(lx, p.y, lz, block);
+                }
+            });
+        }
         for village in &villages {
             village::blueprint(self, village, &mut |p: IVec3, block| {
                 let (lx, lz) = (p.x - ox, p.z - oz);
@@ -431,6 +464,7 @@ impl WorldGen {
                 }
             });
         }
+        chunk.columns = Some(columns.into());
         chunk
     }
 
@@ -605,11 +639,11 @@ impl WorldGen {
     }
 
     /// Grass tufts everywhere green, with flowers growing in patches.
-    fn cover(&self, chunk: &mut Chunk, pos: ChunkPos) {
+    fn cover(&self, chunk: &mut Chunk, pos: ChunkPos, columns: &[Column]) {
         for lz in 0..SIZE {
             for lx in 0..SIZE {
                 let (x, z) = (pos.0 * SIZE + lx, pos.1 * SIZE + lz);
-                let col = self.column(x, z);
+                let col = columns[(lz * SIZE + lx) as usize];
                 let (tufts, flowers) = match col.biome {
                     Biome::Plains => (160, 30),
                     Biome::Forest => (90, 14),
@@ -656,6 +690,79 @@ impl WorldGen {
                     continue;
                 };
                 chunk.set(lx, y + 1, lz, plant);
+            }
+        }
+    }
+
+    /// Reefs, kelp forests and meadows of grass on the floor of the sea.
+    fn seabed(&self, chunk: &mut Chunk, pos: ChunkPos, columns: &[Column]) {
+        for lz in 0..SIZE {
+            for lx in 0..SIZE {
+                let col = columns[(lz * SIZE + lx) as usize];
+                let deep = SEA_LEVEL - col.height;
+                if col.biome != Biome::Ocean || deep < 2 || !chunk.get(lx, col.height, lz).is_solid() {
+                    continue;
+                }
+                let (x, z) = (pos.0 * SIZE + lx, pos.1 * SIZE + lz);
+                let (fx, fz) = (x as f64, z as f64);
+                let roll = hash(self.seed ^ 0x5EAB, x, 0, z);
+                let (chance, pick) = (roll % 1000, (roll >> 12) % 100);
+                let mut ground = col.height;
+
+                // Corals want warm water, and light enough to see them by.
+                let reef = self.detail.noise2(fx / 41.0 + 300.0, fz / 41.0) as f32;
+                let warm = !col.cold && deep >= 4;
+                if warm && reef > 0.1 {
+                    // The rock rises in knolls toward the middle of a reef.
+                    let knoll = self.detail.noise2(fx / 8.0, fz / 8.0 + 90.0) as f32;
+                    let rise = ((reef - 0.1) * 14.0 + knoll * 5.0).clamp(0.0, 5.0) as i32;
+                    let top = (ground + rise).min(SEA_LEVEL - 3).max(ground);
+                    for y in ground..=top {
+                        chunk.set(lx, y, lz, Block::CoralRock);
+                    }
+                    ground = top;
+                    // Beds of one colour, with strays of the others.
+                    let bed = hash(self.seed ^ 0xC04A, x.div_euclid(6), 0, z.div_euclid(6)) % 5;
+                    let kind = if pick < 25 { u64::from(pick as u32) % 5 } else { bed };
+                    let plant = match kind {
+                        0 => Block::RedCoral,
+                        1 => Block::PinkCoral,
+                        2 => Block::GoldCoral,
+                        3 => Block::BlueCoral,
+                        _ => Block::SeaGrass,
+                    };
+                    match chance {
+                        0..440 => chunk.set(lx, ground + 1, lz, plant),
+                        440..465 => chunk.set(lx, ground + 1, lz, Block::GlowPolyp),
+                        465..469 => chunk.set(lx, ground + 1, lz, Block::Clam),
+                        _ => {}
+                    }
+                    continue;
+                }
+
+                let forest = self.detail.noise2(fx / 53.0 - 200.0, fz / 53.0);
+                if forest > 0.1 && deep >= 7 {
+                    if chance < 170 {
+                        let tall = 3 + (roll >> 24) as i32 % (deep - 4);
+                        for y in ground + 1..=ground + tall {
+                            chunk.set(lx, y, lz, Block::Kelp);
+                        }
+                    } else if chance < 330 {
+                        chunk.set(lx, ground + 1, lz, Block::SeaGrass);
+                    }
+                    continue;
+                }
+
+                let meadow = self.detail.noise2(fx / 23.0, fz / 23.0 - 150.0) > 0.0;
+                let plant = match chance {
+                    0..360 if meadow && deep < 18 => Block::SeaGrass,
+                    360..362 => Block::Clam,
+                    362..380 if deep > 12 => Block::GlowPolyp,
+                    380..390 if warm => Block::GoldCoral,
+                    390..398 if warm => Block::PinkCoral,
+                    _ => continue,
+                };
+                chunk.set(lx, ground + 1, lz, plant);
             }
         }
     }
@@ -724,7 +831,7 @@ mod tests {
                             underground += 1;
                             let b = chunk.get(x, y, z);
                             carved += matches!(b, Block::Air | Block::Lava) as u32;
-                            seen.insert(b as u8);
+                            seen.insert(b as u16);
                         }
                     }
                 }
@@ -742,7 +849,7 @@ mod tests {
             Block::Lumen,
             Block::NiterOre,
         ] {
-            assert!(seen.contains(&(b as u8)), "missing {b:?}");
+            assert!(seen.contains(&(b as u16)), "missing {b:?}");
         }
     }
 
@@ -814,6 +921,43 @@ mod tests {
             let p = camp.loot();
             let chunk = world.generate((p.x.div_euclid(SIZE), p.z.div_euclid(SIZE)));
             assert_eq!(chunk.get(p.x.rem_euclid(SIZE), p.y, p.z.rem_euclid(SIZE)).base(), Block::Chest);
+        }
+    }
+
+    /// Everything in the sea stands on something, in water, and towns of the
+    /// sunken kingdom hold their treasure and their air.
+    #[test]
+    fn the_sea_is_alive_and_has_its_towns() {
+        for seed in [1, 1337] {
+            let world = WorldGen::new(seed);
+            let holds = world.holds_around(0, 0, 1500);
+            assert!(holds.len() >= 2, "seed {seed}: {holds:?}");
+            let hold = holds[0];
+            println!("seed {seed}: a town at {}", hold.centre);
+            let mut kinds = std::collections::HashSet::new();
+            let (cx, cz) = (hold.centre.x.div_euclid(SIZE), hold.centre.z.div_euclid(SIZE));
+            for (dx, dz) in (-4..=4).flat_map(|dz| (-4..=4).map(move |dx| (dx, dz))) {
+                let chunk = world.generate((cx + dx, cz + dz));
+                for (x, z) in (0..SIZE).flat_map(|z| (0..SIZE).map(move |x| (x, z))) {
+                    for y in 1..SEA_LEVEL {
+                        let block = chunk.get(x, y, z);
+                        if block.is_sea_life() {
+                            kinds.insert(block as u16);
+                            let below = chunk.get(x, y - 1, z);
+                            assert!(crate::world::supported(block, below), "{block:?} on {below:?}");
+                            assert!(chunk.get(x, y + 1, z).is_water() || chunk.get(x, y + 1, z).is_solid());
+                        }
+                    }
+                }
+            }
+            assert!(kinds.len() >= 6, "seed {seed}: only {} kinds", kinds.len());
+            let at = |p: IVec3| {
+                let chunk = world.generate((p.x.div_euclid(SIZE), p.z.div_euclid(SIZE)));
+                chunk.get(p.x.rem_euclid(SIZE), p.y, p.z.rem_euclid(SIZE))
+            };
+            assert_eq!(at(hold.loot()), Block::Chest);
+            assert_eq!(at(hold.loot() + IVec3::Y), Block::Air);
+            assert_eq!(at(hold.centre + IVec3::Y * 4), Block::Water, "the pool that is the way in");
         }
     }
 

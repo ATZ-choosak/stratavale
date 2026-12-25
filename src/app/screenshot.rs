@@ -91,6 +91,9 @@ fn stage(world: &mut World, session: &mut Session) {
     cart.cargo[1] = Some(Stack { block: Block::Wood, count: 60 });
     let boat = Vehicle::new(Craft::Boat, at(7, 0, -5).as_vec3() + Vec3::new(0.5, 0.78, 0.5), 1.2);
     let motor = Vehicle::new(Craft::Motorboat, at(7, 0, -8).as_vec3() + Vec3::new(0.0, 0.78, 0.5), 0.0);
+    // And a balloon just off the ground.
+    let mut balloon = Vehicle::new(Craft::Balloon, at(1, 3, -12).as_vec3() + Vec3::new(0.5, 0.0, 0.5), 0.4);
+    balloon.revs = 1.0;
     // A built buggy on the terrace.
     let mut buggy = Vehicle::new(Craft::Built, at(11, 1, 0).as_vec3(), -2.4);
     for x in [-1.0, 0.0, 1.0] {
@@ -107,7 +110,7 @@ fn stage(world: &mut World, session: &mut Session) {
     buggy.parts.push(Part { at: Vec3::new(-2.0, 1.0, -0.5), block: Block::Propeller });
     buggy.riders.push((0, Kind::Pig));
     crate::game::vehicles::couple_all(&mut buggy);
-    session.vehicles = vec![cart, boat, motor, buggy];
+    session.vehicles = vec![cart, boat, motor, buggy, balloon];
     let animals = [
         (Kind::Pig, 5, -1),
         (Kind::Cow, 7, 2),
@@ -213,6 +216,12 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
         session.folk.update(1.0 / 30.0, &world, eye, environment.sky().daylight);
         session.bandits.update(1.0 / 30.0, &world, &Default::default(), eye, false, false);
     }
+    // And the sea with its own, if that is where the camera is.
+    if world.block(eye.floor().as_ivec3()).is_water() {
+        for _ in 0..600 {
+            session.mobs.update(1.0 / 30.0, &world, eye, false);
+        }
+    }
     // Sails the boats a moment so their wakes show.
     let mut debris = Debris::default();
     if options.demo {
@@ -273,6 +282,7 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
                 "hud" => Screen::Playing,
                 "cargo" | "chest" => Screen::Cargo,
                 "trade" | "board" => Screen::Trade,
+                "colony" => Screen::Colony,
                 "dead" => Screen::Dead,
                 other => return Err(format!("unknown screen {other}")),
             };
@@ -283,6 +293,21 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
                 session.trading = Some(crate::game::Trading { village, role, bounty: None });
                 session.coins = 120;
                 session.inventory.add(Block::Hide);
+            }
+            if name == "colony" {
+                use crate::game::colony::{Colony, Job, Settler};
+                let mut colony = Colony::new(IVec3::ZERO, 3);
+                for (job, hungry) in [(Job::Farmer, 0), (Job::Hunter, 0), (Job::Miner, 0), (Job::Cook, 1)] {
+                    colony.settlers.push(Settler { bed: IVec3::ZERO, job, hungry });
+                }
+                colony.plots = vec![(Block::Stone, 24)];
+                colony.chests = vec![IVec3::ONE];
+                let mut chest = [None; CHEST_SLOTS];
+                chest[0] = Some(Stack { block: Block::SmokedMeat, count: 22 });
+                chest[1] = Some(Stack { block: Block::CoalOre, count: 9 });
+                session.chests.insert(IVec3::ONE, chest);
+                session.colony = Some(colony);
+                session.free_beds = vec![IVec3::ZERO];
             }
             session.hold_open = match name {
                 "cargo" if !session.vehicles.is_empty() => Some(Hold::Vehicle(0)),

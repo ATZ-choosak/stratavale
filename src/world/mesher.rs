@@ -10,7 +10,7 @@ use glam::{Mat4, Vec3};
 use crate::graphics::{fx, model, pack};
 use crate::noise;
 use crate::world::block::{Block, Fluid, MAT_CACTUS, MAT_GLASS, MAT_GLOW, MAT_LEAVES, MAT_PLAIN};
-use crate::world::chunk::{Chunk, HEIGHT, SIZE};
+use crate::world::chunk::{Chunk, SIZE};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]
@@ -44,6 +44,8 @@ pub type Neighborhood = [[Arc<Chunk>; 3]; 3];
 const PAD: i32 = 15;
 const WIDE: i32 = SIZE + PAD * 2;
 const MAX_LIGHT: u8 = 15;
+/// Daylight left at the bottom of the sea.
+const DEEP_LIGHT: u8 = 9;
 /// Set in a vertex's face byte when the wind should move it.
 const SWAY: u8 = 8;
 /// Set on faces whose colour comes from a picture; its number is in red.
@@ -73,6 +75,8 @@ const STEPS: [[i32; 3]; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 
 
 /// Padded copy of the neighbourhood, addressed in centre-chunk coordinates.
 struct Volume {
+    /// Height above which there is only open air.
+    top: i32,
     blocks: Vec<Block>,
     sky: Vec<u8>,
     glow: Vec<u8>,
@@ -82,17 +86,17 @@ fn vindex(x: i32, y: i32, z: i32) -> usize {
     ((y * WIDE + z + PAD) * WIDE + x + PAD) as usize
 }
 
-fn inside(x: i32, y: i32, z: i32) -> bool {
-    (-PAD..SIZE + PAD).contains(&x) && (0..HEIGHT).contains(&y) && (-PAD..SIZE + PAD).contains(&z)
+fn inside(top: i32, x: i32, y: i32, z: i32) -> bool {
+    (-PAD..SIZE + PAD).contains(&x) && (0..top).contains(&y) && (-PAD..SIZE + PAD).contains(&z)
 }
 
 /// Spreads light outward through open cells, losing one level per step.
-fn flood(blocks: &[Block], light: &mut [u8], mut queue: VecDeque<(i32, i32, i32)>) {
+fn flood(top: i32, blocks: &[Block], light: &mut [u8], mut queue: VecDeque<(i32, i32, i32)>) {
     while let Some((x, y, z)) = queue.pop_front() {
         let level = light[vindex(x, y, z)];
         for s in STEPS {
             let (nx, ny, nz) = (x + s[0], y + s[1], z + s[2]);
-            if !inside(nx, ny, nz) {
+            if !inside(top, nx, ny, nz) {
                 continue;
             }
             let n = vindex(nx, ny, nz);
@@ -106,23 +110,25 @@ fn flood(blocks: &[Block], light: &mut [u8], mut queue: VecDeque<(i32, i32, i32)
 
 impl Volume {
     fn new(around: &Neighborhood) -> Self {
-        let mut blocks = vec![Block::Air; (WIDE * WIDE * HEIGHT) as usize];
-        for y in 0..HEIGHT {
+        let top = around.iter().flatten().map(|c| c.top()).max().unwrap_or(0).max(1);
+        let mut blocks = Vec::with_capacity((WIDE * WIDE * top) as usize);
+        for y in 0..top {
             for z in -PAD..SIZE + PAD {
-                for x in -PAD..SIZE + PAD {
-                    let chunk = &around[(z.div_euclid(SIZE) + 1) as usize][(x.div_euclid(SIZE) + 1) as usize];
-                    blocks[vindex(x, y, z)] = chunk.get(x.rem_euclid(SIZE), y, z.rem_euclid(SIZE));
-                }
+                let [west, middle, east] = &around[(z.div_euclid(SIZE) + 1) as usize];
+                let z = z.rem_euclid(SIZE);
+                blocks.extend_from_slice(&west.row(y, z)[(SIZE - PAD) as usize..]);
+                blocks.extend_from_slice(middle.row(y, z));
+                blocks.extend_from_slice(&east.row(y, z)[..PAD as usize]);
             }
         }
-        let mut volume = Self { sky: vec![0; blocks.len()], glow: vec![0; blocks.len()], blocks };
+        let mut volume = Self { top, sky: vec![0; blocks.len()], glow: vec![0; blocks.len()], blocks };
         volume.spread_sky_light();
         volume.spread_glow();
         volume
     }
 
     fn block(&self, x: i32, y: i32, z: i32) -> Block {
-        if y >= HEIGHT {
+        if y >= self.top {
             Block::Air
         } else if y < 0 {
             Block::Bedrock
@@ -132,7 +138,7 @@ impl Volume {
     }
 
     fn light(&self, x: i32, y: i32, z: i32) -> (u8, u8) {
-        if y >= HEIGHT {
+        if y >= self.top {
             (MAX_LIGHT, 0)
         } else if y < 0 {
             (0, 0)
@@ -147,12 +153,19 @@ impl Volume {
         for z in -PAD..SIZE + PAD {
             for x in -PAD..SIZE + PAD {
                 let mut level = MAX_LIGHT;
-                for y in (0..HEIGHT).rev() {
+                let mut depth = 0;
+                for y in (0..self.top).rev() {
                     let i = vindex(x, y, z);
                     if self.blocks[i].is_opaque() {
                         break;
                     }
-                    if self.blocks[i].is_water() || self.blocks[i].is_leaves() {
+                    // Clear water dims slowly, and never to nothing.
+                    if self.blocks[i].is_water() {
+                        depth += 1;
+                        if depth % 3 == 0 && level > DEEP_LIGHT {
+                            level -= 1;
+                        }
+                    } else if self.blocks[i].is_leaves() {
                         level = level.saturating_sub(1);
                     }
                     self.sky[i] = level;
@@ -162,7 +175,7 @@ impl Volume {
 
         // Then sideways and into overhangs.
         let mut queue = VecDeque::new();
-        for y in 0..HEIGHT {
+        for y in 0..self.top {
             for z in -PAD..SIZE + PAD {
                 for x in -PAD..SIZE + PAD {
                     let level = self.sky[vindex(x, y, z)];
@@ -171,7 +184,7 @@ impl Volume {
                     }
                     let spreads = STEPS.iter().any(|s| {
                         let (nx, ny, nz) = (x + s[0], y + s[1], z + s[2]);
-                        inside(nx, ny, nz) && {
+                        inside(self.top, nx, ny, nz) && {
                             let n = vindex(nx, ny, nz);
                             !self.blocks[n].is_opaque() && self.sky[n] + 1 < level
                         }
@@ -182,13 +195,13 @@ impl Volume {
                 }
             }
         }
-        flood(&self.blocks, &mut self.sky, queue);
+        flood(self.top, &self.blocks, &mut self.sky, queue);
     }
 
     /// Light from lava and crystals.
     fn spread_glow(&mut self) {
         let mut queue = VecDeque::new();
-        for y in 0..HEIGHT {
+        for y in 0..self.top {
             for z in -PAD..SIZE + PAD {
                 for x in -PAD..SIZE + PAD {
                     let i = vindex(x, y, z);
@@ -200,7 +213,7 @@ impl Volume {
                 }
             }
         }
-        flood(&self.blocks, &mut self.glow, queue);
+        flood(self.top, &self.blocks, &mut self.glow, queue);
     }
 
     /// Ambient occlusion (0 = darkest), sky light and block light for one
@@ -280,6 +293,7 @@ fn modelled(
         let material = if part.name.starts_with("glow") { MAT_GLOW } else { material };
         let top = part.faces.iter().flat_map(|f| &f.corners).map(|c| c.y).fold(f32::MIN, f32::max);
         let sways = part.name.starts_with("sway");
+        let drifts = part.name.starts_with("flow");
         for face in &part.faces {
             let n = at.transform_vector3(face.normal());
             let size = n.abs();
@@ -293,7 +307,7 @@ fn modelled(
             let base = mesh.vertices.len() as u32;
             for (corner, uv) in face.corners.iter().zip(&face.uv) {
                 let (u, v) = (uv.x.round() as u32, uv.y.round() as u32);
-                let sway = if sways && corner.y > top - 0.001 { SWAY } else { 0 };
+                let sway = if drifts || sways && corner.y > top - 0.001 { SWAY } else { 0 };
                 mesh.vertices.push(Vertex {
                     position: at.transform_point3(*corner).to_array(),
                     color: [(u >> 4) as u8, (v >> 4) as u8, (u & 15) as u8 | ((v & 15) << 4) as u8, material],
@@ -335,6 +349,10 @@ fn shaped(mesh: &mut MeshData, at: [i32; 3], block: Block, (below, above): (Bloc
             });
         }
         _ if block.crop().is_some() => {
+            let turn = turned(seed % 4);
+            modelled(mesh, &name, light, MAT_PLAIN, |_| Some(turn));
+        }
+        _ if block.is_sea_life() => {
             let turn = turned(seed % 4);
             modelled(mesh, &name, light, MAT_PLAIN, |_| Some(turn));
         }
@@ -401,10 +419,10 @@ pub fn build(around: &Neighborhood, world_x: i32, world_z: i32) -> ChunkMesh {
     // Leaves, plants and glass, added after everything else.
     let mut holes: Vec<u32> = Vec::new();
 
-    for y in 0..HEIGHT {
+    for y in 0..around[1][1].top() {
         for z in 0..SIZE {
             for x in 0..SIZE {
-                let block = volume.block(x, y, z);
+                let mut block = volume.block(x, y, z);
                 if block == Block::Air {
                     continue;
                 }
@@ -414,7 +432,11 @@ pub fn build(around: &Neighborhood, world_x: i32, world_z: i32) -> ChunkMesh {
                     let (sky, glow) = volume.light(x, y, z);
                     let light = (sky, glow.max(block.emission()));
                     shaped(&mut mesh.solid, at, block, around, light);
-                    continue;
+                    if !block.is_sea_life() {
+                        continue;
+                    }
+                    // The water round it shows as any other.
+                    block = Block::Water;
                 }
                 if block.is_plant() {
                     let at = [world_x + x, y, world_z + z];

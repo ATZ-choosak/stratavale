@@ -58,16 +58,20 @@ impl ItemTab {
             _ if block.food().is_some() || block.planting().is_some() => ItemTab::Food,
             _ if block.is_egg() => ItemTab::Eggs,
             _ if block.is_part() => ItemTab::Build,
-            Door | Bed | Brick | StoneBrick | PolishedSlate | ClayTile | SlateTile | Thatch | Plaster | TimberFrame
-            | Cobble | Concrete | TinRoof | SteelPlate | RustPlate | Canvas | Crate | Barrel | Lantern | Paving
-            | SolarPanel | Pipes | DryGrass | RedSand => ItemTab::Decor,
+            Door | Bed | JobBoard | Brick | StoneBrick | PolishedSlate | ClayTile | SlateTile | Thatch | Plaster
+            | TimberFrame | Cobble | Concrete | TinRoof | SteelPlate | RustPlate | Canvas | Crate | Barrel
+            | Lantern | Paving | SolarPanel | Pipes | DryGrass | RedSand | TideBrick | TideTile | ShellColumn
+            | TideLamp => ItemTab::Decor,
             Wrench => ItemTab::Build,
-            Cart | Boat | Motorboat => ItemTab::Build,
-            Coat | FurCoat | Arrow | Bullet => ItemTab::Gear,
+            Cart | Boat | Motorboat | Balloon => ItemTab::Build,
+            Coat | FurCoat | Arrow | Bullet | DiveMask | AirTank | Flippers | DiveSuit => ItemTab::Gear,
             _ if block.tool().is_some() || block.is_bucket() => ItemTab::Gear,
-            Rope | Gunpowder | Hide | WoodWheel | Compost | FishMeal => ItemTab::Parts,
+            Pearl | Rope | Gunpowder | Hide | WoodWheel | Compost | FishMeal => ItemTab::Parts,
             _ if block.is_material() => ItemTab::Parts,
-            Leaves | AmberLeaves | PineLeaves | Cactus | CoalOre | CopperOre | IronOre | NiterOre => ItemTab::Nature,
+            Leaves | AmberLeaves | PineLeaves | Cactus | CoalOre | CopperOre | IronOre | NiterOre | CoralRock => {
+                ItemTab::Nature
+            }
+            _ if block.is_sea_life() => ItemTab::Nature,
             _ if block.is_plant() => ItemTab::Nature,
             _ => ItemTab::Blocks,
         }

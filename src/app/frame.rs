@@ -23,6 +23,9 @@ impl App {
         if std::mem::take(&mut self.session.open_trade) && self.screen == Screen::Playing {
             self.set_screen(Screen::Trade);
         }
+        if std::mem::take(&mut self.session.open_colony) && self.screen == Screen::Playing {
+            self.set_screen(Screen::Colony);
+        }
         if std::mem::take(&mut self.session.open_station) && self.screen == Screen::Playing {
             self.open_crafting();
         }
@@ -221,7 +224,7 @@ impl App {
             let p = self.session.player.position;
             let fps = self.frames as f32 / elapsed;
             let title = if self.current.is_some() {
-                let column = self.world.generator.column(p.x.floor() as i32, p.z.floor() as i32);
+                let column = self.world.column(p.x.floor() as i32, p.z.floor() as i32);
                 format!(
                     "Stratavale | {fps:.0} fps | x {:.0} y {:.0} z {:.0} | {} | {} | {}",
                     p.x,

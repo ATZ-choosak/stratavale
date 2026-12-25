@@ -247,12 +247,18 @@ fn falling_hurts_survival_players_only() {
 fn drowning_and_lava_can_kill() {
     let mut v = Vitals::default();
     for _ in 0..600 {
-        v.update(0.1, 0.0, false, true);
+        v.update(0.1, 0.0, false, true, false);
     }
     assert!(v.dead());
+    // The same minute with a tank does no harm.
+    let mut v = Vitals::default();
+    for _ in 0..600 {
+        v.update(0.1, 0.0, false, true, true);
+    }
+    assert_eq!(v.health, Vitals::default().health);
     let mut v = Vitals::default();
     for _ in 0..50 {
-        v.update(0.1, 0.0, true, false);
+        v.update(0.1, 0.0, true, false, false);
     }
     assert!(v.dead());
 }
@@ -995,4 +1001,178 @@ fn a_placed_part_faces_the_way_the_placer_looks() {
         hold(&mut s, &mut world, PLACE, 0.5);
         assert_eq!(world.block(spot), Block::DriverSeat.turned(quarter));
     }
+}
+
+/// A board on a floor with a chest of food and a roofed, lamp-lit bed.
+fn a_homestead(world: &mut Flat) -> IVec3 {
+    floor(world);
+    let board = IVec3::new(0, 80, 0);
+    world.set_block(board, Block::JobBoard);
+    world.set_block(IVec3::new(3, 80, 0), Block::Chest);
+    world.set_block(IVec3::new(-4, 80, 0), Block::bunk(0, false));
+    world.set_block(IVec3::new(-3, 80, 0), Block::bunk(0, true));
+    world.set_block(IVec3::new(-4, 80, 1), Block::Lantern);
+    world.set_block(IVec3::new(-4, 83, 0), Block::Planks);
+    board
+}
+
+#[test]
+fn a_settler_moves_in_once_there_is_a_bed_and_food_and_works_each_day() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    let board = a_homestead(&mut world);
+    let chest = IVec3::new(3, 80, 0);
+    s.open_colony(board, &world);
+    assert_eq!(s.free_beds.len(), 1);
+    assert!(!s.invite(), "no food yet");
+    let mut inside = [None; CHEST_SLOTS];
+    inside[0] = Some(Stack { block: Block::SmokedMeat, count: 8 });
+    inside[1] = Some(Stack { block: Block::Wood, count: 2 });
+    s.chests.insert(chest, inside);
+    assert!(s.invite());
+    s.look_over(&world);
+    assert!(s.free_beds.is_empty());
+    assert!(s.progress.earned > 0);
+
+    s.air.day = 2;
+    s.live_colony(0.1, &world);
+    assert_eq!(s.colony.as_ref().unwrap().day, 2);
+    assert_eq!(s.colony_stores().0, 6);
+
+    s.folk.keep_settlers(s.colony.as_ref().unwrap(), &world, s.player.position, false);
+    assert_eq!(s.folk.list.len(), 1);
+    for _ in 0..30 * 30 {
+        s.folk.update(1.0 / 30.0, &world, s.player.position, 0.0);
+    }
+    assert!(s.folk.list[0].asleep, "walks to bed at night: {}", s.folk.list[0].position);
+
+    world.set_block(board, Block::Air);
+    s.look_over(&world);
+    assert!(s.colony.is_none());
+}
+
+#[test]
+fn a_balloon_climbs_on_coal_holds_its_height_and_comes_down_softly() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    floor(&mut world);
+    s.vehicles.push(Vehicle::new(Craft::Balloon, Vec3::new(0.5, 80.0, 0.5), 0.0));
+    s.riding = Some(0);
+    for _ in 0..3 {
+        s.inventory.add(Block::CoalOre);
+    }
+    let fly = |s: &mut Session, world: &Flat, input: Input, secs: f32| {
+        for _ in 0..(secs * 30.0) as usize {
+            s.roll_vehicles(input, 1.0 / 30.0, world);
+        }
+    };
+    let up = Input { jump: true, ..Default::default() };
+    let on = Input { forward: true, ..Default::default() };
+    let down = Input { descend: true, ..Default::default() };
+    fly(&mut s, &world, on, 1.0);
+    assert!(
+        (s.vehicles[0].position - Vec3::new(0.5, 80.0, 0.5)).length() < 0.1,
+        "goes nowhere on the ground: {}",
+        s.vehicles[0].position
+    );
+    fly(&mut s, &world, up, 5.0);
+    let high = s.vehicles[0].position.y;
+    assert!(high > 88.0 && s.vehicles[0].aloft(), "{high}");
+    assert!(s.inventory.count(Block::CoalOre) < 3, "burns coal");
+    fly(&mut s, &world, on, 6.0);
+    let held = s.vehicles[0].position;
+    assert!((held.y - high).abs() < 4.0, "holds height: {high} {held}");
+    assert!(held.x > 8.0, "steers where asked: {held}");
+    fly(&mut s, &world, down, 12.0);
+    assert!(!s.vehicles[0].aloft(), "lands: {}", s.vehicles[0].position);
+    assert_eq!(s.vehicles[0].health, 16.0, "softly");
+}
+
+/// Deep water over the usual floor, with a sunken town in it.
+struct Sea(HashMap<IVec3, Block>, crate::world::deep::Hold);
+
+impl Terrain for Sea {
+    fn block(&self, p: IVec3) -> Block {
+        self.0.get(&p).copied().unwrap_or(if p.y < 80 { Block::Stone } else { Block::Water })
+    }
+
+    fn set_blocks(&mut self, changes: &[(IVec3, Block)]) -> usize {
+        self.0.extend(changes.iter().copied());
+        changes.len()
+    }
+
+    fn holds(&self, _: i32, _: i32, _: i32) -> Vec<crate::world::deep::Hold> {
+        vec![self.1]
+    }
+}
+
+fn drowned() -> (Session, Sea) {
+    let mut s = standing(Mode::Survival).0;
+    s.mobs.list.clear();
+    s.inventory.slots = [None; SLOTS];
+    let hold = crate::world::deep::Hold { cell: (2, 3), centre: IVec3::new(0, 79, 0) };
+    (s, Sea(HashMap::new(), hold))
+}
+
+fn dive(s: &mut Session, sea: &mut Sea, buttons: Buttons, seconds: f32) {
+    for _ in 0..(seconds * 60.0) as u32 {
+        s.update(Input::default(), buttons, 1.0 / 60.0, sea);
+    }
+}
+
+#[test]
+fn a_sunken_town_is_noticed_and_gives_up_its_treasure_once() {
+    let (mut s, mut sea) = drowned();
+    dive(&mut s, &mut sea, Buttons::default(), 0.1);
+    assert!(s.progress.has(20), "nobody noticed the town");
+    let chest = sea.1.loot();
+    assert!(s.sealed(chest, &sea));
+    sea.set_block(chest, Block::Chest);
+    assert!(!s.remove(chest, &mut sea), "broken unopened");
+    s.salvage(chest, &sea);
+    let pearls = |s: &Session| s.chests[&chest].iter().flatten().any(|stack| stack.block == Block::Pearl);
+    assert!(pearls(&s) && s.coins >= 80 && !s.sealed(chest, &sea));
+    let coins = s.coins;
+    s.salvage(chest, &sea);
+    assert_eq!(s.coins, coins, "found twice");
+}
+
+#[test]
+fn the_sea_people_trade_for_pearls_and_come_to_no_harm() {
+    let (mut s, sea) = drowned();
+    s.player.pitch = 0.0;
+    s.mobs.list.push(mobs::Mob::new(mobs::Kind::Merfolk, Vec3::new(2.5, 80.4, 0.5)));
+    assert!(s.barter(&sea));
+    assert!(s.inventory.slots.iter().all(Option::is_none), "something for nothing");
+    s.inventory.add(Block::Pearl);
+    assert!(s.barter(&sea));
+    assert_eq!(s.inventory.count(Block::Pearl), 0);
+    assert!(s.inventory.slots.iter().any(Option::is_some));
+    s.mobs.strike(0, s.player.position);
+    assert!(s.mobs.list[0].dying.is_none());
+}
+
+#[test]
+fn diving_gear_works_by_being_carried() {
+    let (mut s, mut sea) = drowned();
+    s.vitals.warmth = 0.0;
+    dive(&mut s, &mut sea, Buttons::default(), 4.0);
+    let bare = (s.vitals.air, s.vitals.wet);
+    let (mut s, mut sea) = drowned();
+    for block in [Block::AirTank, Block::DiveSuit, Block::Flippers, Block::DiveMask] {
+        s.inventory.add(block);
+    }
+    dive(&mut s, &mut sea, Buttons::default(), 4.0);
+    assert!(s.vitals.air > bare.0 + 3.0 && s.vitals.wet < bare.1);
+    assert!(s.player.fins > 1.0 && s.gear().mask);
+}
+
+#[test]
+fn kelp_comes_down_from_where_it_is_cut_and_leaves_water() {
+    let (mut s, mut sea) = drowned();
+    let foot = IVec3::new(3, 80, 0);
+    for y in 0..5 {
+        sea.set_block(foot + IVec3::Y * y, Block::Kelp);
+    }
+    assert!(s.remove(foot + IVec3::Y * 2, &mut sea));
+    let left: Vec<Block> = (0..5).map(|y| sea.block(foot + IVec3::Y * y)).collect();
+    assert_eq!(left, [Block::Kelp, Block::Kelp, Block::Water, Block::Water, Block::Water]);
 }

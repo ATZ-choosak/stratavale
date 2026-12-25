@@ -1,0 +1,3 @@
+newmtl sea_grass
+Kd 1 1 1
+map_Kd sea_grass.png

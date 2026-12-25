@@ -1,0 +1,3 @@
+newmtl pig_egg
+Kd 1 1 1
+map_Kd pig_egg.png

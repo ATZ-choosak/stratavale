@@ -1,0 +1,3 @@
+newmtl air_tank
+Kd 1 1 1
+map_Kd air_tank.png

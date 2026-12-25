@@ -2,6 +2,7 @@
 
 mod canvas;
 mod catalogue;
+mod colony;
 mod craft;
 pub mod font;
 mod hud;
@@ -19,7 +20,6 @@ use crate::game::sky::Weather;
 use crate::game::{
     CAN_HOLDS, DRAW_SECONDS, FELT, HOTBAR, HUNGRY, Inventory, MAX_AIR, MAX_FOOD, Mode, RELOAD_SECONDS, Session,
 };
-use crate::graphics::texture;
 use crate::noise;
 use crate::storage::keys::Bind;
 use crate::storage::settings::{Setting, Settings};
@@ -32,6 +32,8 @@ pub struct UiVertex {
     /// Clip-space position.
     pub position: [f32; 2],
     pub color: [u8; 4],
+    /// Where on the sheet of icons, or below zero for plain colour.
+    pub uv: [f32; 2],
 }
 
 pub type Color = [u8; 4];
@@ -71,6 +73,8 @@ pub enum Screen {
     Cargo,
     /// A village stall or job board.
     Trade,
+    /// The player's own colony.
+    Colony,
     Dead,
 }
 
@@ -163,6 +167,8 @@ pub enum Action {
     SellSlot(usize),
     /// Hand in a job.
     Deliver(usize),
+    Invite,
+    NextJob(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -279,6 +285,7 @@ pub fn draw(state: &UiState, width: u32, height: u32) -> Frame {
         Screen::Inventory => c.inventory_screen(state),
         Screen::Cargo => c.cargo_screen(state),
         Screen::Trade => c.trade_screen(state),
+        Screen::Colony => c.colony_screen(state),
         Screen::Crafting => c.crafting_screen(state),
         Screen::Achievements => c.achievements_screen(state),
         Screen::Title => c.title_screen(state),

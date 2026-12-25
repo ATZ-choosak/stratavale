@@ -1,6 +1,7 @@
 //! Saved worlds on disk. Each world is a folder with `world.txt` (seed, mode,
 //! player) and `edits.bin` (every block that differs from the generated world).
 
+use crate::game::colony::{Colony, Job, Settler};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -18,8 +19,10 @@ use crate::storage::settings::Settings;
 use crate::world::block::Block;
 use crate::world::worldgen::TERRAIN;
 
-const MAGIC: &[u8; 4] = b"SVE1";
-const RECORD: usize = 13;
+const MAGIC: &[u8; 4] = b"SVE2";
+const RECORD: usize = 14;
+/// Files from before block ids took two bytes.
+const OLD_MAGIC: &[u8; 4] = b"SVE1";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldMeta {
@@ -42,6 +45,8 @@ pub struct WorldMeta {
     pub slots: Vec<(usize, Stack)>,
     /// Carts and boats, with what they carry.
     pub vehicles: Vec<Vehicle>,
+    /// The balloon being flown when the game was left.
+    pub aboard: Option<usize>,
     /// Storage chests with something in them, and where they stand.
     pub chests: Vec<(IVec3, Chest)>,
     /// Couplings between blocks, made with the wrench.
@@ -54,6 +59,7 @@ pub struct WorldMeta {
     pub camps: HashMap<(i32, i32), u8>,
     /// What the villages remember.
     pub market: Market,
+    pub colony: Option<Colony>,
     /// Days gone by.
     pub day: u32,
     /// Which terrain rules the world was made with.
@@ -87,6 +93,7 @@ impl WorldMeta {
             selected: 0,
             slots: Vec::new(),
             vehicles: Vec::new(),
+            aboard: None,
             chests: Vec::new(),
             links: Vec::new(),
             food: 20.0,
@@ -94,6 +101,7 @@ impl WorldMeta {
             camps: HashMap::new(),
             home: None,
             market: Market::default(),
+            colony: None,
             day: 0,
             terrain: TERRAIN,
             heat: 0,
@@ -120,6 +128,9 @@ impl WorldMeta {
             self.air,
             self.selected,
         );
+        if let Some(i) = self.aboard {
+            text += &format!("aboard={i}\n");
+        }
         text += &format!("food={}\nday={}\nterrain={}\n", self.food, self.day, self.terrain);
         text += &format!("water={}\n", self.water);
         text += &format!("coins={}\n", self.coins);
@@ -130,6 +141,19 @@ impl WorldMeta {
         }
         if let Some(p) = self.home {
             text += &format!("home={},{},{}\n", p.x, p.y, p.z);
+        }
+        if let Some(c) = &self.colony {
+            let b = c.board;
+            text += &format!("colony={},{},{},{},{},{}\n", b.x, b.y, b.z, c.day, c.since, c.warmth);
+            for s in &c.settlers {
+                text += &format!("settler={},{},{},{},{}\n", s.bed.x, s.bed.y, s.bed.z, s.job as u8, s.hungry);
+            }
+            for p in &c.chests {
+                text += &format!("store={},{},{}\n", p.x, p.y, p.z);
+            }
+            for (block, cells) in &c.plots {
+                text += &format!("plot={},{cells}\n", *block as u16);
+            }
         }
         let mut camps: Vec<_> = self.camps.iter().collect();
         camps.sort();
@@ -143,16 +167,16 @@ impl WorldMeta {
         }
         text += &format!("heat={}\ngoals={}\nearned={}\n", self.heat, self.goals, self.earned);
         if let Some(block) = self.pinned {
-            text += &format!("pinned={}\n", block as u8);
+            text += &format!("pinned={}\n", block as u16);
         }
         if let Some(p) = self.position {
             text += &format!("position={},{},{}\n", p.x, p.y, p.z);
         }
         for (slot, stack) in &self.slots {
-            text += &format!("slot={slot},{},{}\n", stack.block as u8, stack.count);
+            text += &format!("slot={slot},{},{}\n", stack.block as u16, stack.count);
         }
         for (i, v) in self.vehicles.iter().enumerate() {
-            let (p, item) = (v.position, v.kind.item() as u8);
+            let (p, item) = (v.position, v.kind.item() as u16);
             text += &format!("vehicle={item},{},{},{},{},{},{}\n", p.x, p.y, p.z, v.yaw, v.health, v.ox as u8);
             if v.fuel > 0.0 {
                 text += &format!("fuel={i},{}\n", v.fuel);
@@ -168,11 +192,11 @@ impl WorldMeta {
                 }
             }
             for part in &v.parts {
-                let (p, id) = (part.at, part.block as u8);
+                let (p, id) = (part.at, part.block as u16);
                 text += &format!("part={i},{},{},{},{id}\n", p.x, p.y, p.z);
             }
             for (slot, stack) in v.cargo.iter().enumerate().filter_map(|(s, c)| c.map(|c| (s, c))) {
-                text += &format!("cargo={i},{slot},{},{}\n", stack.block as u8, stack.count);
+                text += &format!("cargo={i},{slot},{},{}\n", stack.block as u16, stack.count);
             }
         }
         for (a, b) in &self.links {
@@ -180,7 +204,7 @@ impl WorldMeta {
         }
         for (at, chest) in &self.chests {
             for (slot, stack) in chest.iter().enumerate().filter_map(|(s, c)| c.map(|c| (s, c))) {
-                text += &format!("chest={},{},{},{slot},{},{}\n", at.x, at.y, at.z, stack.block as u8, stack.count);
+                text += &format!("chest={},{},{},{slot},{},{}\n", at.x, at.y, at.z, stack.block as u16, stack.count);
             }
         }
         text
@@ -224,13 +248,37 @@ impl WorldMeta {
                 "sold" => {
                     let parts: Vec<i64> = value.split(',').filter_map(|v| v.parse().ok()).collect();
                     if let [x, z, id, n] = parts[..] {
-                        meta.market.sold.insert(((x as i32, z as i32), id as u8), n as u32);
+                        meta.market.sold.insert(((x as i32, z as i32), id as u16), n as u32);
                     }
                 }
                 "home" => {
                     let parts: Vec<i32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
                     if let [x, y, z] = parts[..] {
                         meta.home = Some(IVec3::new(x, y, z));
+                    }
+                }
+                // The colony's own lines follow the one that founds it.
+                "colony" | "settler" | "store" | "plot" => {
+                    let parts: Vec<i64> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    let at = |x: i64, y: i64, z: i64| IVec3::new(x as i32, y as i32, z as i32);
+                    match (key, &parts[..], meta.colony.as_mut()) {
+                        ("colony", &[x, y, z, day, since, warmth], _) => {
+                            let mut colony = Colony::new(at(x, y, z), day as u32);
+                            colony.since = since as u32;
+                            colony.warmth = warmth as u32;
+                            meta.colony = Some(colony);
+                        }
+                        ("settler", &[x, y, z, job, hungry], Some(c)) => {
+                            let job = Job::ALL.get(job as usize).copied().unwrap_or(Job::Farmer);
+                            c.settlers.push(Settler { bed: at(x, y, z), job, hungry: hungry as u8 });
+                        }
+                        ("store", &[x, y, z], Some(c)) => c.chests.push(at(x, y, z)),
+                        ("plot", &[id, cells], Some(c)) => {
+                            if let Some(block) = u16::try_from(id).ok().and_then(Block::from_id) {
+                                c.plots.push((block, cells as u32));
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 "camp" => {
@@ -247,7 +295,7 @@ impl WorldMeta {
                 }
                 "goals" => meta.goals = value.parse().unwrap_or(0),
                 "earned" => meta.earned = value.parse().unwrap_or(0),
-                "pinned" => meta.pinned = value.parse().ok().and_then(Block::from_u8),
+                "pinned" => meta.pinned = value.parse().ok().and_then(Block::from_id),
                 "selected" => meta.selected = value.parse().unwrap_or(0).min(8),
                 "position" => {
                     let parts: Vec<f32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
@@ -259,7 +307,7 @@ impl WorldMeta {
                     let parts: Vec<u32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
                     if let [slot, id, count] = parts[..]
                         && (slot as usize) < SLOTS
-                        && let Some(block) = u8::try_from(id).ok().and_then(Block::from_u8)
+                        && let Some(block) = u16::try_from(id).ok().and_then(Block::from_id)
                         && count > 0
                     {
                         meta.slots.push((slot as usize, Stack { block, count }));
@@ -268,7 +316,7 @@ impl WorldMeta {
                 "vehicle" => {
                     let parts: Vec<f32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
                     if let [item, x, y, z, yaw, health, ox] = parts[..]
-                        && let Some(block) = Block::from_u8(item as u8)
+                        && let Some(block) = Block::from_id(item as u16)
                         && let Some(kind) = Craft::of(block).or((block == Block::BuildLift).then_some(Craft::Built))
                     {
                         let mut vehicle = Vehicle::new(kind, Vec3::new(x, y, z), yaw);
@@ -291,11 +339,12 @@ impl WorldMeta {
                     if let [vehicle, x, y, z, id] = parts[..]
                         && let Some(vehicle) = meta.vehicles.get_mut(vehicle as usize)
                         && vehicle.parts.len() < MAX_PARTS
-                        && let Some(block) = Block::from_u8(id as u8)
+                        && let Some(block) = Block::from_id(id as u16)
                     {
                         vehicle.parts.push(Part { at: Vec3::new(x, y, z), block });
                     }
                 }
+                "aboard" => meta.aboard = value.parse().ok(),
                 "wired" | "wire" | "rider" => {
                     let parts: Vec<usize> = value.split(',').filter_map(|v| v.parse().ok()).collect();
                     let Some(vehicle) = parts.first().and_then(|&i| meta.vehicles.get_mut(i)) else { continue };
@@ -323,7 +372,7 @@ impl WorldMeta {
                     if let [vehicle, slot, id, count] = parts[..]
                         && let Some(vehicle) = meta.vehicles.get_mut(vehicle as usize)
                         && let Some(into) = vehicle.cargo.get_mut(slot as usize)
-                        && let Some(block) = u8::try_from(id).ok().and_then(Block::from_u8)
+                        && let Some(block) = u16::try_from(id).ok().and_then(Block::from_id)
                         && count > 0
                     {
                         *into = Some(Stack { block, count });
@@ -334,7 +383,7 @@ impl WorldMeta {
                     if let [x, y, z, slot, id, count] = parts[..]
                         && let Ok(slot) = usize::try_from(slot)
                         && slot < CHEST_SLOTS
-                        && let Some(block) = u8::try_from(id).ok().and_then(Block::from_u8)
+                        && let Some(block) = u16::try_from(id).ok().and_then(Block::from_id)
                         && let Ok(count @ 1..) = u32::try_from(count)
                     {
                         let at = IVec3::new(x as i32, y as i32, z as i32);
@@ -379,23 +428,26 @@ fn encode_edits(edits: &[(IVec3, Block)]) -> Vec<u8> {
         for v in [p.x, p.y, p.z] {
             out.extend_from_slice(&v.to_le_bytes());
         }
-        out.push(*block as u8);
+        out.extend_from_slice(&(*block as u16).to_le_bytes());
     }
     out
 }
 
 fn decode_edits(data: &[u8]) -> io::Result<Vec<(IVec3, Block)>> {
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "the block file is damaged");
-    let body = data.strip_prefix(MAGIC).ok_or_else(bad)?;
-    if body.len() % RECORD != 0 {
+    let (body, size) = match (data.strip_prefix(MAGIC), data.strip_prefix(OLD_MAGIC)) {
+        (Some(body), _) => (body, RECORD),
+        (_, Some(body)) => (body, RECORD - 1),
+        _ => return Err(bad()),
+    };
+    if body.len() % size != 0 {
         return Err(bad());
     }
-    body.as_chunks::<RECORD>()
-        .0
-        .iter()
+    body.chunks_exact(size)
         .map(|r| {
             let int = |i: usize| i32::from_le_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]]);
-            Ok((IVec3::new(int(0), int(4), int(8)), Block::from_u8(r[12]).ok_or_else(bad)?))
+            let id = u16::from_le_bytes([r[12], *r.get(13).unwrap_or(&0)]);
+            Ok((IVec3::new(int(0), int(4), int(8)), Block::from_id(id).ok_or_else(bad)?))
         })
         .collect()
 }
@@ -538,8 +590,15 @@ mod tests {
         meta.coins = 77;
         meta.camps.insert((3, -2), 5);
         meta.home = Some(IVec3::new(1, 70, -8));
-        meta.market.sold.insert(((-2, 1), Block::Hide as u8), 9);
+        meta.market.sold.insert(((-2, 1), Block::Hide as u16), 9);
         meta.market.done.insert(((-2, 1), 4, 2));
+        let mut colony = Colony::new(IVec3::new(8, 70, -3), 12);
+        colony.since = 9;
+        colony.warmth = 3;
+        colony.settlers.push(Settler { bed: IVec3::new(5, 70, -3), job: Job::Cook, hungry: 1 });
+        colony.chests.push(IVec3::new(-4, 63, 9));
+        colony.plots.push((Block::Stone, 6));
+        meta.colony = Some(colony);
         let mut chest = [None; CHEST_SLOTS];
         chest[0] = Some(Stack { block: Block::Stone, count: 12 });
         chest[26] = Some(Stack { block: Block::Arrow, count: 3 });
@@ -565,5 +624,17 @@ mod tests {
         assert_eq!(seed_from_text("hello"), seed_from_text("hello"));
         assert_ne!(seed_from_text("hello"), seed_from_text("world"));
         assert!(decode_edits(b"junk").is_err());
+    }
+
+    #[test]
+    fn block_files_from_before_two_byte_ids_still_load() {
+        let edits = [(IVec3::new(1, 2, -3), Block::Balloon), (IVec3::ZERO, Block::Stone)];
+        assert_eq!(decode_edits(&encode_edits(&edits)).unwrap(), edits);
+        let mut old = b"SVE1".to_vec();
+        for v in [4_i32, 5, 6] {
+            old.extend_from_slice(&v.to_le_bytes());
+        }
+        old.push(Block::RedSand as u8);
+        assert_eq!(decode_edits(&old).unwrap(), [(IVec3::new(4, 5, 6), Block::RedSand)]);
     }
 }

@@ -27,6 +27,10 @@ pub enum Action {
     Sell(usize),
     /// Hand in this job from the board.
     Deliver(usize),
+    /// Take another settler into the colony.
+    Invite,
+    /// Give a settler the next job.
+    NextJob(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

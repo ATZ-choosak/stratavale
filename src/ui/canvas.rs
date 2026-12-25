@@ -1,6 +1,10 @@
 //! The drawing basics every screen is built from: shapes, text and buttons.
 
 use super::*;
+use crate::graphics::icons;
+
+/// The place on the sheet of a vertex that shows none of it.
+const PLAIN: [f32; 2] = [-1.0; 2];
 
 pub(super) struct Canvas {
     pub(super) frame: Frame,
@@ -14,8 +18,26 @@ pub(super) struct Canvas {
 impl Canvas {
     /// Corners in screen pixels, origin at the top left.
     pub(super) fn quad(&mut self, corners: [(f32, f32); 4], color: Color) {
-        let v = corners
-            .map(|(x, y)| UiVertex { position: [x / self.width * 2.0 - 1.0, 1.0 - y / self.height * 2.0], color });
+        let v = corners.map(|(x, y)| UiVertex {
+            position: [x / self.width * 2.0 - 1.0, 1.0 - y / self.height * 2.0],
+            color,
+            uv: PLAIN,
+        });
+        self.frame.vertices.extend([v[0], v[1], v[2], v[0], v[2], v[3]]);
+    }
+
+    /// A picture of the block or item, filling a `size` square.
+    pub(super) fn block_icon(&mut self, x: f32, y: f32, size: f32, block: Block) {
+        let Some((low, high)) = icons::place(block) else { return };
+        let corner = |right: bool, down: bool| {
+            let (px, py) = (if right { x + size } else { x }, if down { y + size } else { y });
+            UiVertex {
+                position: [px / self.width * 2.0 - 1.0, 1.0 - py / self.height * 2.0],
+                color: [255; 4],
+                uv: [if right { high.x } else { low.x }, if down { high.y } else { low.y }],
+            }
+        };
+        let v = [corner(false, false), corner(true, false), corner(true, true), corner(false, true)];
         self.frame.vertices.extend([v[0], v[1], v[2], v[0], v[2], v[3]]);
     }
 
@@ -24,7 +46,7 @@ impl Canvas {
         let v: [UiVertex; 4] = std::array::from_fn(|i| {
             let (x, y) = corners[i];
             let position = [x / self.width * 2.0 - 1.0, 1.0 - y / self.height * 2.0];
-            UiVertex { position, color: colors[i] }
+            UiVertex { position, color: colors[i], uv: PLAIN }
         });
         self.frame.vertices.extend([v[0], v[1], v[2], v[0], v[2], v[3]]);
     }

@@ -1,7 +1,9 @@
 //! Block types and their properties.
 
+use std::sync::LazyLock;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[repr(u8)]
+#[repr(u16)]
 pub enum Block {
     #[default]
     Air,
@@ -283,6 +285,38 @@ pub enum Block {
     Pipes,
     DryGrass,
     RedSand,
+    Balloon,
+    // Things that grow in the sea, each in a cell full of water.
+    Kelp,
+    SeaGrass,
+    RedCoral,
+    PinkCoral,
+    GoldCoral,
+    BlueCoral,
+    GlowPolyp,
+    Clam,
+    // What the sunken kingdom is built of.
+    CoralRock,
+    TideBrick,
+    TideTile,
+    ShellColumn,
+    TideLamp,
+    Pearl,
+    // Worn by whoever carries it.
+    DiveMask,
+    AirTank,
+    Flippers,
+    DiveSuit,
+    ReefFishEgg,
+    TangEgg,
+    AngelfishEgg,
+    SeahorseEgg,
+    TurtleEgg,
+    JellyfishEgg,
+    RayEgg,
+    DolphinEgg,
+    SharkEgg,
+    WhaleEgg,
 }
 
 pub use super::crops::{Crop, STAGES};
@@ -324,6 +358,10 @@ impl Fluid {
     }
 }
 
+/// Bits of `Block::traits`.
+const SOLID: u8 = 1;
+const OPAQUE: u8 = 2;
+
 /// Shader material ids.
 pub const MAT_PLAIN: u8 = 0;
 pub const MAT_GRASS_SIDE: u8 = 1;
@@ -355,7 +393,7 @@ pub const GRASS_TOP: [u8; 3] = [108, 128, 72];
 
 impl Block {
     /// All blocks in numeric order, for reading saved games.
-    pub(super) const ALL: [Block; 256] = {
+    pub(super) const ALL: [Block; 285] = {
         use Block::*;
         [
             Air,
@@ -614,11 +652,40 @@ impl Block {
             Pipes,
             DryGrass,
             RedSand,
+            Balloon,
+            Kelp,
+            SeaGrass,
+            RedCoral,
+            PinkCoral,
+            GoldCoral,
+            BlueCoral,
+            GlowPolyp,
+            Clam,
+            CoralRock,
+            TideBrick,
+            TideTile,
+            ShellColumn,
+            TideLamp,
+            Pearl,
+            DiveMask,
+            AirTank,
+            Flippers,
+            DiveSuit,
+            ReefFishEgg,
+            TangEgg,
+            AngelfishEgg,
+            SeahorseEgg,
+            TurtleEgg,
+            JellyfishEgg,
+            RayEgg,
+            DolphinEgg,
+            SharkEgg,
+            WhaleEgg,
         ]
     };
 
     /// Every block a player can hold, in the order the inventory shows them.
-    pub const ITEMS: [Block; 129] = [
+    pub const ITEMS: [Block; 158] = [
         Block::Grass,
         Block::Dirt,
         Block::Stone,
@@ -748,6 +815,35 @@ impl Block {
         Block::DryGrass,
         Block::RedSand,
         Block::Bed,
+        Block::Balloon,
+        Block::Kelp,
+        Block::SeaGrass,
+        Block::RedCoral,
+        Block::PinkCoral,
+        Block::GoldCoral,
+        Block::BlueCoral,
+        Block::GlowPolyp,
+        Block::Clam,
+        Block::CoralRock,
+        Block::TideBrick,
+        Block::TideTile,
+        Block::ShellColumn,
+        Block::TideLamp,
+        Block::Pearl,
+        Block::DiveMask,
+        Block::AirTank,
+        Block::Flippers,
+        Block::DiveSuit,
+        Block::ReefFishEgg,
+        Block::TangEgg,
+        Block::AngelfishEgg,
+        Block::SeahorseEgg,
+        Block::TurtleEgg,
+        Block::JellyfishEgg,
+        Block::RayEgg,
+        Block::DolphinEgg,
+        Block::SharkEgg,
+        Block::WhaleEgg,
     ];
 
     /// The parts that face one of four ways, by their first facing.
@@ -866,22 +962,24 @@ impl Block {
         }
     }
 
-    pub fn from_u8(value: u8) -> Option<Block> {
+    pub fn from_id(value: u16) -> Option<Block> {
         Self::ALL.get(value as usize).copied()
     }
 
     /// The fluid and its level; level 0 is a source.
     pub fn fluid(self) -> Option<(Fluid, u8)> {
-        let n = self as u8;
+        let n = self as u16;
         match self {
             Block::Water => Some((Fluid::Water, 0)),
             Block::Lava => Some((Fluid::Lava, 0)),
-            _ if (Block::Water1 as u8..=Block::Water7 as u8).contains(&n) => {
-                Some((Fluid::Water, n - Block::Water1 as u8 + 1))
+            _ if (Block::Water1 as u16..=Block::Water7 as u16).contains(&n) => {
+                Some((Fluid::Water, (n - Block::Water1 as u16) as u8 + 1))
             }
-            _ if (Block::Lava1 as u8..=Block::Lava3 as u8).contains(&n) => {
-                Some((Fluid::Lava, n - Block::Lava1 as u8 + 1))
+            _ if (Block::Lava1 as u16..=Block::Lava3 as u16).contains(&n) => {
+                Some((Fluid::Lava, (n - Block::Lava1 as u16) as u8 + 1))
             }
+            // The cell round it is full of still water.
+            _ if self.is_sea_life() => Some((Fluid::Water, 0)),
             _ => None,
         }
     }
@@ -893,7 +991,17 @@ impl Block {
             Fluid::Water => (Block::Water, Block::Water1),
             Fluid::Lava => (Block::Lava, Block::Lava1),
         };
-        if level == 0 { source } else { Self::ALL[(first as u8 + level - 1) as usize] }
+        if level == 0 { source } else { Self::ALL[first as usize + level as usize - 1] }
+    }
+
+    /// Grows under water and keeps the cell it stands in full of it.
+    pub fn is_sea_life(self) -> bool {
+        (Block::Kelp as u16..=Block::Clam as u16).contains(&(self as u16))
+    }
+
+    /// What is left where this was.
+    pub fn remains(self) -> Block {
+        if self.is_sea_life() { Block::Water } else { Block::Air }
     }
 
     pub fn is_water(self) -> bool {
@@ -906,6 +1014,21 @@ impl Block {
 
     /// Blocks the player collides with.
     pub fn is_solid(self) -> bool {
+        self.traits() & SOLID != 0
+    }
+
+    /// The answers asked for millions of times while chunks are lit and
+    /// meshed, worked out once for every block.
+    fn traits(self) -> u8 {
+        static TRAITS: LazyLock<Vec<u8>> = LazyLock::new(|| {
+            let flag = |on: bool, bit: u8| if on { bit } else { 0 };
+            let of = |b: &Block| flag(b.fills_cell(), SOLID) | flag(b.hides_faces(), OPAQUE);
+            Block::ALL.iter().map(of).collect()
+        });
+        TRAITS[self as usize]
+    }
+
+    fn fills_cell(self) -> bool {
         let open_door = self.door_state().is_some_and(|(_, open, _)| open);
         self != Block::Air && self.fluid().is_none() && !self.is_flat() && !open_door
     }
@@ -950,7 +1073,7 @@ impl Block {
         Crop::ALL.iter().copied().find(|c| c.produce() == self)
     }
 
-    /// Produce and other soft goods, carried and shown as flat pictures.
+    /// Produce, clothes, vehicles and other goods.
     pub fn is_goods(self) -> bool {
         self.planting().is_some()
             || matches!(
@@ -966,12 +1089,20 @@ impl Block {
                     | Block::Hide
                     | Block::FurCoat
                     | Block::WoodWheel
-                    | Block::Cart
-                    | Block::Boat
-                    | Block::Motorboat
                     | Block::Wrench
+                    | Block::Pearl
+                    | Block::DiveMask
+                    | Block::AirTank
+                    | Block::Flippers
+                    | Block::DiveSuit
             )
             || self.is_egg()
+            || self.is_vehicle()
+    }
+
+    /// A whole vehicle, carried as one thing until it is set down.
+    pub fn is_vehicle(self) -> bool {
+        matches!(self, Block::Cart | Block::Boat | Block::Motorboat | Block::Balloon)
     }
 
     /// Hatches an animal where it is used.
@@ -979,7 +1110,7 @@ impl Block {
         matches!(
             self,
             Block::PigEgg | Block::CowEgg | Block::BearEgg | Block::FishEgg | Block::DeerEgg | Block::RabbitEgg
-        )
+        ) || self as u16 >= Block::ReefFishEgg as u16
     }
 
     /// A piece that makes a built vehicle move, or the lift it is built on.
@@ -999,7 +1130,7 @@ impl Block {
 
     /// Placed as a model of its own, not as a cube.
     pub fn is_shaped(self) -> bool {
-        matches!(self.base(), Block::Chest | Block::Door | Block::Bed) || self.is_part()
+        matches!(self.base(), Block::Chest | Block::Door | Block::Bed) || self.is_part() || self.is_sea_life()
     }
 
     /// A cut of meat or fish.
@@ -1068,6 +1199,7 @@ impl Block {
             Block::Stone | Block::Slate | Block::Sandstone | Block::CoalOre | Block::Furnace | Block::Anvil => 1,
             Block::Brick | Block::StoneBrick | Block::PolishedSlate | Block::Cobble | Block::Concrete => 1,
             Block::SteelPlate | Block::RustPlate | Block::Paving => 1,
+            Block::CoralRock | Block::TideBrick | Block::TideTile | Block::ShellColumn => 1,
             Block::CopperOre => 2,
             Block::IronOre | Block::NiterOre => 3,
             Block::Lumen => 4,
@@ -1108,7 +1240,7 @@ impl Block {
 
     /// Things that stand on a block and fall when it goes.
     pub fn needs_support(self) -> bool {
-        self.is_plant() || self == Block::Torch
+        self.is_plant() || self == Block::Torch || self.is_sea_life()
     }
 
     pub fn is_leaves(self) -> bool {
@@ -1126,9 +1258,13 @@ impl Block {
 
     /// Blocks that fully hide the faces behind them and stop light.
     pub fn is_opaque(self) -> bool {
+        self.traits() & OPAQUE != 0
+    }
+
+    fn hides_faces(self) -> bool {
         !matches!(self.base(), Block::Glass | Block::Cactus | Block::Chest | Block::Door | Block::Bed)
             && !self.is_part()
-            && self.is_solid()
+            && self.fills_cell()
             && !self.is_leaves()
     }
 
@@ -1140,7 +1276,8 @@ impl Block {
     pub fn emission(self) -> u8 {
         match self {
             Block::Lumen => 11,
-            Block::Lantern => 14,
+            Block::Lantern | Block::TideLamp => 14,
+            Block::GlowPolyp => 10,
             Block::Torch => 14,
             _ if self.is_lava() => 14,
             _ => 0,
@@ -1149,6 +1286,34 @@ impl Block {
 
     pub fn name(self) -> &'static str {
         match self.base() {
+            Block::Kelp => "Kelp",
+            Block::SeaGrass => "Sea grass",
+            Block::RedCoral => "Red coral",
+            Block::PinkCoral => "Pink coral",
+            Block::GoldCoral => "Golden coral",
+            Block::BlueCoral => "Blue coral",
+            Block::GlowPolyp => "Glowing polyp",
+            Block::Clam => "Giant clam",
+            Block::CoralRock => "Coral rock",
+            Block::TideBrick => "Tide brick",
+            Block::TideTile => "Tide tile",
+            Block::ShellColumn => "Shell column",
+            Block::TideLamp => "Tide lamp",
+            Block::Pearl => "Pearl",
+            Block::DiveMask => "Diving mask",
+            Block::AirTank => "Air tank",
+            Block::Flippers => "Flippers",
+            Block::DiveSuit => "Diving suit",
+            Block::ReefFishEgg => "Clownfish egg",
+            Block::TangEgg => "Blue tang egg",
+            Block::AngelfishEgg => "Angelfish egg",
+            Block::SeahorseEgg => "Seahorse egg",
+            Block::TurtleEgg => "Turtle egg",
+            Block::JellyfishEgg => "Jellyfish egg",
+            Block::RayEgg => "Ray egg",
+            Block::DolphinEgg => "Dolphin egg",
+            Block::SharkEgg => "Shark egg",
+            Block::WhaleEgg => "Whale egg",
             Block::PassengerSeat => "Passenger seat",
             Block::EngineCopper => "Copper engine",
             Block::EngineIron => "Iron engine",
@@ -1224,6 +1389,7 @@ impl Block {
             Block::DeerEgg => "Deer egg",
             Block::RabbitEgg => "Rabbit egg",
             Block::Motorboat => "Motor boat",
+            Block::Balloon => "Balloon",
             Block::BuildLift => "Build lift",
             Block::Engine => "Engine",
             Block::DriveWheel => "Drive wheel",
@@ -1271,6 +1437,7 @@ impl Block {
     /// Seconds to break by hand in survival, or None if unbreakable.
     pub fn hardness(self) -> Option<f32> {
         match self.base() {
+            _ if self.is_sea_life() => Some(if self == Block::Clam { 1.2 } else { 0.1 }),
             Block::Door | Block::Bed | Block::Crate | Block::Barrel | Block::TimberFrame => Some(1.3),
             Block::Thatch | Block::Canvas | Block::Lantern => Some(0.6),
             Block::Air | Block::Bedrock => None,
@@ -1305,6 +1472,34 @@ impl Block {
     pub fn appearance(self, face_y: i32) -> ([u8; 3], u8) {
         let dirt = [112, 86, 62];
         match self.base() {
+            Block::Kelp => ([74, 118, 52], MAT_PLAIN),
+            Block::SeaGrass => ([64, 146, 88], MAT_PLAIN),
+            Block::RedCoral => ([222, 66, 62], MAT_PLAIN),
+            Block::PinkCoral => ([240, 126, 170], MAT_PLAIN),
+            Block::GoldCoral => ([244, 184, 62], MAT_PLAIN),
+            Block::BlueCoral => ([86, 122, 226], MAT_PLAIN),
+            Block::GlowPolyp => ([110, 240, 214], MAT_PLAIN),
+            Block::Clam => ([206, 178, 196], MAT_PLAIN),
+            Block::CoralRock => ([206, 150, 140], MAT_PLAIN),
+            Block::TideBrick => ([104, 164, 160], MAT_PLAIN),
+            Block::TideTile => ([58, 108, 142], MAT_PLAIN),
+            Block::ShellColumn => ([232, 214, 200], MAT_PLAIN),
+            Block::TideLamp => ([176, 244, 236], MAT_PLAIN),
+            Block::Pearl => ([240, 234, 238], MAT_PLAIN),
+            Block::DiveMask => ([48, 54, 62], MAT_PLAIN),
+            Block::AirTank => ([226, 178, 60], MAT_PLAIN),
+            Block::Flippers => ([52, 120, 176], MAT_PLAIN),
+            Block::DiveSuit => ([40, 58, 78], MAT_PLAIN),
+            Block::ReefFishEgg => ([240, 122, 44], MAT_PLAIN),
+            Block::TangEgg => ([44, 92, 214], MAT_PLAIN),
+            Block::AngelfishEgg => ([246, 214, 76], MAT_PLAIN),
+            Block::SeahorseEgg => ([236, 160, 92], MAT_PLAIN),
+            Block::TurtleEgg => ([98, 142, 86], MAT_PLAIN),
+            Block::JellyfishEgg => ([226, 164, 226], MAT_PLAIN),
+            Block::RayEgg => ([66, 84, 112], MAT_PLAIN),
+            Block::DolphinEgg => ([132, 158, 184], MAT_PLAIN),
+            Block::SharkEgg => ([112, 122, 134], MAT_PLAIN),
+            Block::WhaleEgg => ([62, 86, 120], MAT_PLAIN),
             Block::PassengerSeat => ([62, 108, 140], MAT_PLAIN),
             Block::EngineCopper => ([196, 122, 82], MAT_PLAIN),
             Block::EngineIron => ([188, 196, 210], MAT_PLAIN),
@@ -1382,6 +1577,7 @@ impl Block {
             Block::DeerEgg => ([182, 126, 76], MAT_PLAIN),
             Block::RabbitEgg => ([206, 196, 182], MAT_PLAIN),
             Block::Motorboat => ([150, 96, 62], MAT_PLAIN),
+            Block::Balloon => ([190, 70, 56], MAT_PLAIN),
             Block::BuildLift => ([214, 168, 52], MAT_PLAIN),
             Block::Engine => ([104, 108, 120], MAT_PLAIN),
             Block::DriveWheel => ([58, 54, 54], MAT_PLAIN),
@@ -1446,12 +1642,19 @@ mod tests {
     fn numbers_and_fluid_levels_round_trip() {
         for (i, &block) in Block::ALL.iter().enumerate() {
             assert_eq!(block as usize, i);
-            assert_eq!(Block::from_u8(i as u8), Some(block));
-            if let Some((fluid, level)) = block.fluid() {
+            assert_eq!(Block::from_id(i as u16), Some(block));
+            if let Some((fluid, level)) = block.fluid().filter(|_| !block.is_sea_life()) {
                 assert_eq!(Block::of_fluid(fluid, level), block);
             }
         }
-        assert_eq!(Block::from_u8(255), Some(Block::RedSand));
+        assert_eq!(Block::from_id(256), Some(Block::Balloon));
+        // Numbers past 255 are not taken for the fluids 256 below them.
+        let wet = Block::ALL.iter().skip(256).filter(|b| b.fluid().is_some());
+        assert!(wet.clone().count() == 8 && wet.copied().all(Block::is_sea_life));
+        let mut items = Block::ITEMS.to_vec();
+        items.sort_by_key(|&b| b as u16);
+        items.dedup();
+        assert_eq!(items.len(), Block::ITEMS.len(), "listed twice");
         for &block in &Block::ALL {
             assert_eq!(block.base().turned(block.quarter()).base(), block.base(), "{block:?}");
         }

@@ -26,8 +26,16 @@ pub enum GameEvent {
     WinterOver,
     /// An unhurt bear felled by one musket ball.
     CleanShot,
+    /// Someone came to live in the player's colony.
+    Settled,
+    /// A year went by with nobody leaving it.
+    ColonyYear,
+    /// Flew a balloon up among the peaks.
+    AboveMountains,
     /// Walked into a village.
     FoundVillage,
+    /// Swam into a town of the sunken kingdom.
+    FoundHold,
     /// Beat the last bandit of a camp.
     CampCleared,
 }
@@ -95,7 +103,7 @@ const fn achievement(name: &'static str, text: &'static str, met: fn(GameEvent) 
 }
 
 /// Numbered in saved worlds, so new ones go at the end.
-pub const ACHIEVEMENTS: [Achievement; 16] = [
+pub const ACHIEVEMENTS: [Achievement; 21] = [
     achievement("First night", "Live to see the morning", |e| e == GameEvent::Survived),
     achievement("A roof of my own", "Be under a roof at night", |e| e == GameEvent::Sheltered),
     achievement("Toolmaker", "Make your first tool", |e| matches!(e, GameEvent::Crafted(b) if b.tool().is_some())),
@@ -123,6 +131,11 @@ pub const ACHIEVEMENTS: [Achievement; 16] = [
     }),
     achievement("Neighbours", "Find a colony", |e| e == GameEvent::FoundVillage),
     achievement("Law of the land", "Clear a bandit camp", |e| e == GameEvent::CampCleared),
+    achievement("Not alone", "Have a first settler", |e| e == GameEvent::Settled),
+    achievement("A year together", "No one leaves for a year", |e| e == GameEvent::ColonyYear),
+    achievement("Above the peaks", "Fly a balloon over mountains", |e| e == GameEvent::AboveMountains),
+    achievement("Pearl diver", "Bring up a pearl", |e| matches!(e, GameEvent::Gathered(Block::Pearl, _))),
+    achievement("The sunken kingdom", "Swim into a drowned town", |e| e == GameEvent::FoundHold),
 ];
 
 /// Seconds a new achievement stays on screen.

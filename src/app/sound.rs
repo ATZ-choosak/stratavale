@@ -50,6 +50,9 @@ fn voice(cue: Cue) -> (Sound, f32, f32) {
         Cue::Call(Kind::Fish) => (Sound::Fish, 0.6, 1.0),
         Cue::Call(Kind::Deer) => (Sound::Deer, 0.7, 1.0),
         Cue::Call(Kind::Rabbit) => (Sound::Rabbit, 0.6, 1.0),
+        Cue::Call(Kind::Dolphin) => (Sound::Rabbit, 0.8, 1.7),
+        Cue::Call(Kind::Whale) => (Sound::Cow, 1.0, 0.4),
+        Cue::Call(_) => (Sound::Fish, 0.5, 0.9),
     }
 }
 
@@ -124,7 +127,7 @@ impl App {
         let env = &self.environment;
         let eye = self.session.player.eye();
         let head = eye.floor().as_ivec3();
-        let column = self.world.generator.column(head.x, head.z);
+        let column = self.world.column(head.x, head.z);
         // Under a roof the weather is faint; deep underground it is gone.
         let covered = (head.y + 1..HEIGHT).any(|y| self.world.block(glam::IVec3::new(head.x, y, head.z)).is_solid());
         let shelter = match covered {

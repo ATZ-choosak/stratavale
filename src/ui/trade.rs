@@ -97,7 +97,7 @@ impl Canvas {
             if r.contains(self.mouse)
                 && let Some(stack) = stack
             {
-                let sold = session.market.sold.get(&(village.cell, stack.block as u8)).copied().unwrap_or(0);
+                let sold = session.market.sold.get(&(village.cell, stack.block as u16)).copied().unwrap_or(0);
                 let name = stack.block.name().to_lowercase();
                 hint = Some(match trade::sell_price(stack.block, village.speciality, sold) {
                     Some(full) => {

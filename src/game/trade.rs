@@ -39,6 +39,7 @@ pub fn value(block: Block) -> Option<u32> {
         Porkchop | Beef | Venison | RabbitMeat => 6,
         BearMeat => 9,
         Hide => 10,
+        Pearl => 45,
         Torch => 2,
         Rope => 3,
         _ => return None,
@@ -49,7 +50,7 @@ pub fn value(block: Block) -> Option<u32> {
 fn made_by(block: Block) -> Option<Speciality> {
     use Block::*;
     match block {
-        RawFish => Some(Speciality::Fishing),
+        RawFish | Pearl => Some(Speciality::Fishing),
         CoalOre | CopperOre | IronOre | NiterOre | Lumen | CopperIngot | IronIngot | Stone => Some(Speciality::Mining),
         _ => crop_of(block).map(|_| Speciality::Farming),
     }

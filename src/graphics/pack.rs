@@ -18,7 +18,7 @@ pub const SIZE: usize = 16;
 pub type Picture = Vec<[u8; 4]>;
 
 /// The faces of cube blocks: file name, block and the y of the face's normal.
-const FACES: [(&str, Block, i32); 75] = [
+const FACES: [(&str, Block, i32); 81] = [
     ("bedrock", Block::Bedrock, 0),
     ("slate", Block::Slate, 0),
     ("stone", Block::Stone, 0),
@@ -94,6 +94,12 @@ const FACES: [(&str, Block, i32); 75] = [
     ("dry_grass_top", Block::DryGrass, 1),
     ("dry_grass_side", Block::DryGrass, 0),
     ("red_sand", Block::RedSand, 0),
+    ("coral_rock", Block::CoralRock, 0),
+    ("tide_brick", Block::TideBrick, 0),
+    ("tide_tile", Block::TideTile, 0),
+    ("shell_column_side", Block::ShellColumn, 0),
+    ("shell_column_top", Block::ShellColumn, 1),
+    ("tide_lamp", Block::TideLamp, 0),
 ];
 
 /// Plants drawn as crossed cards, which use their item picture in the world.
@@ -124,7 +130,7 @@ pub fn layer(block: Block, face_y: i32) -> Option<u8> {
             };
             (block, face)
         }
-        Block::Wood => (block, face_y.abs()),
+        Block::Wood | Block::ShellColumn => (block, face_y.abs()),
         Block::DryGrass => (block, (face_y == 1) as i32),
         Block::Bedrock => (block, (face_y == 1) as i32),
         _ => (block, 0),
@@ -135,6 +141,7 @@ pub fn layer(block: Block, face_y: i32) -> Option<u8> {
             | Block::Workbench
             | Block::Furnace
             | Block::Wood
+            | Block::ShellColumn
             | Block::Bedrock
             | Block::DryGrass
             | Block::AssemblyBench
@@ -151,7 +158,7 @@ pub fn layer(block: Block, face_y: i32) -> Option<u8> {
 pub struct Pack {
     /// The block faces in the order of `FACES`, then the cards.
     layers: Vec<Picture>,
-    items: HashMap<u8, Picture>,
+    items: HashMap<u16, Picture>,
 }
 
 static PACK: OnceLock<Pack> = OnceLock::new();
@@ -182,12 +189,12 @@ pub fn load(folder: &Path) -> usize {
         read(folder.join("blocks").join(format!("{name}.png")), &mut pack.layers[i]);
     }
     for block in item_blocks() {
-        if let Some(picture) = pack.items.get_mut(&(block as u8)) {
+        if let Some(picture) = pack.items.get_mut(&(block as u16)) {
             read(folder.join("items").join(format!("{}.png", file_name(block))), picture);
         }
     }
     for (i, block) in CARDS.iter().enumerate() {
-        pack.layers[FACES.len() + i] = pack.items[&(*block as u8)].clone();
+        pack.layers[FACES.len() + i] = pack.items[&(*block as u16)].clone();
     }
     // Ignored if something was drawn already, which only tests could do.
     let _ = PACK.set(pack);
@@ -213,7 +220,7 @@ pub fn export(folder: &Path) -> Result<usize, String> {
         write("blocks", name, &pack.layers[i])?;
     }
     for block in item_blocks() {
-        write("items", &file_name(block), &pack.items[&(block as u8)])?;
+        write("items", &file_name(block), &pack.items[&(block as u16)])?;
     }
     Ok(written)
 }
@@ -225,9 +232,9 @@ pub fn find_folder() -> Option<PathBuf> {
     std::iter::once(Path::new(".")).chain(above).map(|dir| dir.join("assets").join("textures")).find(|dir| dir.is_dir())
 }
 
-/// Items shown as flat pictures.
+/// What is drawn as a flat picture. Everything else has a model.
 fn item_blocks() -> impl Iterator<Item = Block> {
-    Block::ITEMS.into_iter().filter(|b| b.is_flat())
+    CARDS.into_iter()
 }
 
 fn file_name(block: Block) -> String {
@@ -241,16 +248,16 @@ impl Pack {
         };
         let mut layers: Vec<Picture> =
             FACES.iter().map(|&(_, block, y)| square(&|x, row| texture::drawn_face(block, y, x, row))).collect();
-        let items: HashMap<u8, Picture> = item_blocks()
+        let items: HashMap<u16, Picture> = item_blocks()
             .map(|block| {
                 let picture = square(&|x, row| {
                     let drawn = texture::drawn_item(block, x, SIZE - 1 - row);
                     drawn.map_or([0; 4], |[r, g, b]| [r, g, b, 255])
                 });
-                (block as u8, picture)
+                (block as u16, picture)
             })
             .collect();
-        layers.extend(CARDS.iter().map(|&b| items[&(b as u8)].clone()));
+        layers.extend(CARDS.iter().map(|&b| items[&(b as u16)].clone()));
         Self { layers, items }
     }
 
@@ -261,7 +268,7 @@ impl Pack {
 
     /// One pixel of an item, `row` counted from the top.
     pub fn item(&self, block: Block, x: usize, row: usize) -> Option<[u8; 3]> {
-        let [r, g, b, a] = self.items.get(&(block as u8))?[row * SIZE + x];
+        let [r, g, b, a] = self.items.get(&(block as u16))?[row * SIZE + x];
         (a >= 128).then_some([r, g, b])
     }
 
@@ -337,7 +344,7 @@ mod tests {
 
     #[test]
     fn every_cube_face_has_a_picture_and_names_are_unique() {
-        for block in Block::ITEMS.into_iter().filter(|b| !b.is_flat()) {
+        for block in Block::ITEMS.into_iter().filter(|b| !b.is_flat() && !b.is_sea_life()) {
             for face_y in [-1, 0, 1] {
                 assert!(layer(block, face_y).is_some(), "{block:?} {face_y}");
             }

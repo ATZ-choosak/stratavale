@@ -28,7 +28,9 @@ pub struct Fluids {
 }
 
 fn can_enter(block: Block, fluid: Fluid, level: u8) -> bool {
-    block == Block::Air || block.needs_support() || block.fluid().is_some_and(|(f, l)| f == fluid && l > level)
+    block == Block::Air
+        || block.needs_support() && !block.is_sea_life()
+        || block.fluid().is_some_and(|(f, l)| f == fluid && l > level)
 }
 
 /// Records a change; if two cells want the same spot the stronger flow wins.
@@ -70,7 +72,7 @@ fn step(p: IVec3, terrain: &impl Terrain, changes: &mut HashMap<IVec3, Block>) {
                 })
                 .min();
             let sources = SIDES.iter().filter(|&&d| same(p + d) == Some(0)).count();
-            if fluid == Fluid::Water && sources >= 2 && (below.is_solid() || below == Block::Water) {
+            if fluid == Fluid::Water && sources >= 2 && (below.is_solid() || below.fluid() == Some((fluid, 0))) {
                 Some(0)
             } else {
                 feeder.filter(|&l| l <= fluid.reach())

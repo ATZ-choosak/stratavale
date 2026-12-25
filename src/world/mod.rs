@@ -4,6 +4,7 @@ pub mod block;
 pub mod camp;
 pub mod chunk;
 pub mod crops;
+pub mod deep;
 pub mod fluid;
 pub mod mesher;
 pub mod shapes;
@@ -11,6 +12,7 @@ pub mod village;
 pub mod worldgen;
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -20,7 +22,7 @@ use glam::{IVec3, Vec3};
 use crate::world::block::{Block, Crop};
 use crate::world::chunk::{Chunk, ChunkPos, HEIGHT, SIZE};
 use crate::world::mesher::{ChunkMesh, Neighborhood};
-use crate::world::worldgen::WorldGen;
+use crate::world::worldgen::{Column, WorldGen};
 
 /// A mesh request; the version tells stale results apart after edits.
 type MeshJob = (ChunkPos, u64, Box<Neighborhood>);
@@ -31,7 +33,7 @@ enum Job {
 }
 
 enum Done {
-    Generated(ChunkPos, Chunk),
+    Generated(ChunkPos, Box<Chunk>),
     Meshed(ChunkPos, u64, ChunkMesh),
     /// Meshes for one edit, applied together so no seams flash.
     Edited(Vec<(ChunkPos, u64, ChunkMesh)>),
@@ -42,13 +44,39 @@ pub enum MeshEvent {
     Remove(ChunkPos),
 }
 
+/// Chunks are looked up many thousand times a frame, so their positions get
+/// a hash that is only quick.
+#[derive(Default, Clone, Copy)]
+pub struct PosHasher(u64);
+
+impl Hasher for PosHasher {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_i32(i32::from(b));
+        }
+    }
+
+    fn write_i32(&mut self, n: i32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(n as u32)).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+}
+
+type Quick = BuildHasherDefault<PosHasher>;
+
 pub struct World {
     pub generator: Arc<WorldGen>,
     pub radius: i32,
-    chunks: HashMap<ChunkPos, Arc<Chunk>>,
-    meshed: HashSet<ChunkPos>,
-    generating: HashSet<ChunkPos>,
-    meshing: HashSet<ChunkPos>,
+    chunks: HashMap<ChunkPos, Arc<Chunk>, Quick>,
+    meshed: HashSet<ChunkPos, Quick>,
+    generating: HashSet<ChunkPos, Quick>,
+    meshing: HashSet<ChunkPos, Quick>,
+    /// The offsets in view and those to generate, for the radius they were
+    /// worked out for.
+    discs: (i32, Arc<[ChunkPos]>, Arc<[ChunkPos]>),
     /// Player changes, re-applied whenever a chunk is generated again.
     edits: HashMap<ChunkPos, HashMap<(i32, i32, i32), Block>>,
     versions: HashMap<ChunkPos, u64>,
@@ -67,6 +95,7 @@ pub fn supported(block: Block, below: Block) -> bool {
         // Mushrooms take to plain earth too.
         Some((Crop::Mushroom, _)) => below == Block::Dirt || below.soil().is_some(),
         Some(_) => below.soil().is_some(),
+        None if block == Block::Kelp && below == Block::Kelp => true,
         None if block.is_plant() => below.supports_plants(),
         None => below.is_solid(),
     }
@@ -110,7 +139,7 @@ impl World {
                     let job = rx.lock().expect("job queue").recv();
                     let Ok(job) = job else { break };
                     let done = match job {
-                        Job::Generate(pos) => Done::Generated(pos, generator.generate(pos)),
+                        Job::Generate(pos) => Done::Generated(pos, Box::new(generator.generate(pos))),
                         Job::Mesh((pos, version, around)) => {
                             Done::Meshed(pos, version, mesher::build(&around, pos.0 * SIZE, pos.1 * SIZE))
                         }
@@ -144,10 +173,11 @@ impl World {
         Self {
             generator,
             radius,
-            chunks: HashMap::new(),
-            meshed: HashSet::new(),
-            generating: HashSet::new(),
-            meshing: HashSet::new(),
+            chunks: HashMap::default(),
+            meshed: HashSet::default(),
+            generating: HashSet::default(),
+            meshing: HashSet::default(),
+            discs: (radius, disc(radius).into(), disc(radius + 2).into()),
             edits: HashMap::new(),
             versions: HashMap::new(),
             stale: HashSet::new(),
@@ -177,10 +207,11 @@ impl World {
                                 && chunk.get(x, y + 1, z).needs_support()
                                 && !supported(chunk.get(x, y + 1, z), chunk.get(x, y, z))
                             {
-                                chunk.set(x, y + 1, z, Block::Air);
+                                let left = chunk.get(x, y + 1, z).remains();
+                                chunk.set(x, y + 1, z, left);
                             }
                         }
-                        self.chunks.insert(pos, Arc::new(chunk));
+                        self.chunks.insert(pos, Arc::from(chunk));
                     }
                 }
                 Done::Meshed(pos, version, mesh) => {
@@ -228,8 +259,12 @@ impl World {
             }
         }
 
+        if self.discs.0 != self.radius {
+            self.discs = (self.radius, disc(self.radius).into(), disc(self.radius + 2).into());
+        }
+        let (_, view, wider) = self.discs.clone();
         // Short queues keep the order responsive when the player moves.
-        for offset in disc(self.radius) {
+        for offset in view.iter() {
             if self.meshing.len() >= self.max_in_flight {
                 break;
             }
@@ -243,7 +278,7 @@ impl World {
             }
         }
         // Meshing needs a ring of neighbours one chunk beyond the view radius.
-        for offset in disc(self.radius + 2) {
+        for offset in wider.iter() {
             if self.generating.len() >= self.max_in_flight {
                 break;
             }
@@ -351,6 +386,37 @@ impl World {
 
     pub fn is_loaded(&self, pos: Vec3) -> bool {
         self.chunks.contains_key(&chunk_of(pos))
+    }
+
+    fn chunk_at(&self, x: i32, z: i32) -> Option<&Chunk> {
+        self.chunks.get(&(x.div_euclid(SIZE), z.div_euclid(SIZE))).map(|c| &**c)
+    }
+
+    /// Whether something opaque lies at or above `p`.
+    pub fn roofed(&self, p: IVec3) -> bool {
+        self.chunk_at(p.x, p.z).is_none_or(|c| c.roof(p.x.rem_euclid(SIZE), p.z.rem_euclid(SIZE)) > p.y)
+    }
+
+    /// Height below which a column is out of the rain. None where unloaded.
+    pub fn cover(&self, x: i32, z: i32) -> Option<i32> {
+        self.chunk_at(x, z).map(|c| c.cover(x.rem_euclid(SIZE), z.rem_euclid(SIZE)))
+    }
+
+    /// The lie of the land, remembered where a chunk is loaded.
+    pub fn column(&self, x: i32, z: i32) -> Column {
+        self.chunk_at(x, z).and_then(|c| c.columns.as_ref()).map_or_else(
+            || self.generator.column(x, z),
+            |c| c[(z.rem_euclid(SIZE) * SIZE + x.rem_euclid(SIZE)) as usize],
+        )
+    }
+
+    /// Everything that gives light within `reach` of a point sideways.
+    pub fn lamps_near(&self, at: IVec3, reach: i32) -> impl Iterator<Item = IVec3> + '_ {
+        let span = move |v: i32| (v - reach).div_euclid(SIZE)..=(v + reach).div_euclid(SIZE);
+        span(at.z).flat_map(move |cz| span(at.x).map(move |cx| (cx, cz))).flat_map(move |(cx, cz)| {
+            let lamps = self.chunks.get(&(cx, cz)).map_or(&[][..], |c| c.lamps());
+            lamps.iter().map(move |&(x, y, z)| IVec3::new(cx * SIZE + x, y, cz * SIZE + z))
+        })
     }
 
     /// Block at a world position; unloaded areas act as solid rock.

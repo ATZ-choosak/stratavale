@@ -35,6 +35,7 @@ impl App {
         meta.camps = session.camps.clone();
         meta.home = session.home;
         meta.market = session.market.clone();
+        meta.colony = session.colony.clone();
         meta.day = self.environment.day;
         meta.terrain = self.terrain;
         meta.heat = session.heat;
@@ -45,6 +46,7 @@ impl App {
         meta.selected = session.inventory.selected;
         meta.slots = session.inventory.slots.iter().enumerate().filter_map(|(i, s)| s.map(|s| (i, s))).collect();
         meta.vehicles = session.vehicles.clone();
+        meta.aboard = session.riding.filter(|&i| session.vehicles.get(i).is_some_and(|v| v.aloft()));
         meta.links = session.links.clone();
         meta.chests =
             session.chests.iter().filter(|(_, c)| c.iter().any(Option::is_some)).map(|(&p, &c)| (p, c)).collect();
@@ -88,10 +90,16 @@ impl App {
         }
         session.home = meta.home;
         session.vehicles = meta.vehicles;
+        session.riding = meta.aboard.filter(|&i| i < session.vehicles.len());
+        // Saved in the air, so still in the air.
+        if let Some(balloon) = session.riding.and_then(|i| session.vehicles.get_mut(i)) {
+            balloon.burner = Some(0.0);
+        }
         session.links = meta.links;
         session.coins = meta.coins;
         session.camps = meta.camps;
         session.market = meta.market;
+        session.colony = meta.colony;
         session.chests = meta.chests.into_iter().collect();
         session.heat = meta.heat;
         session.can_water = meta.water;

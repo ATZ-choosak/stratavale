@@ -34,6 +34,9 @@ pub fn vehicle(out: &mut Vec<FxVertex>, v: &Vehicle, rowed: bool, light: Vec3) {
             model::draw(out, "vehicles/motorboat", light, |rig| motorboat(rig, at, v.spin, loaded));
         }
         Craft::Built => built(out, at, v, light),
+        Craft::Balloon => {
+            model::draw(out, "vehicles/balloon", light, |rig| balloon(rig, at, v.revs > 0.3));
+        }
     }
 }
 
@@ -75,11 +78,52 @@ pub(super) fn sources() -> Vec<(String, Describe)> {
     let still = Oars { pull: [0.0; 2], phase: 0.0, backing: 1.0 };
     let boat: Describe = Box::new(move |rig| boat(rig, one, &still, true));
     let motor: Describe = Box::new(move |rig| motorboat(rig, one, 0.0, true));
+    let balloon: Describe = Box::new(move |rig| balloon(rig, one, true));
     vec![
+        ("vehicles/balloon".to_string(), balloon),
         ("vehicles/cart".to_string(), cart),
         ("vehicles/boat".to_string(), boat),
         ("vehicles/motorboat".to_string(), motor),
     ]
+}
+
+fn balloon(rig: &mut Rig, at: Mat4, flame: bool) {
+    rig.joint("basket", at);
+    rig.boxed(at, [0.0, 0.08, 0.0], [0.66, 0.06, 0.66], BEAM);
+    for side in [-0.66, 0.66] {
+        rig.boxed(at, [side, 0.4, 0.0], [0.05, 0.3, 0.7], PLANK);
+        rig.boxed(at, [0.0, 0.4, side], [0.62, 0.3, 0.05], PLANK_LIGHT);
+        rig.boxed(at, [side, 0.72, 0.0], [0.07, 0.04, 0.72], BEAM);
+        rig.boxed(at, [0.0, 0.72, side], [0.66, 0.04, 0.07], BEAM);
+        for z in [-0.66, 0.66] {
+            rig.boxed(at, [side, 1.65, z], [0.02, 0.95, 0.02], SACK);
+        }
+    }
+    rig.boxed(at, [0.0, 2.3, 0.0], [0.18, 0.1, 0.18], IRON);
+    for z in [-0.66, 0.66] {
+        rig.boxed(at, [0.0, 2.3, z * 0.5], [0.03, 0.03, 0.35], IRON);
+    }
+    // The bag, ring by ring, in two colours.
+    rig.joint("bag", at);
+    let rings: [(f32, f32); 7] =
+        [(2.85, 0.6), (3.25, 1.05), (3.75, 1.45), (4.35, 1.7), (4.95, 1.65), (5.45, 1.3), (5.82, 0.75)];
+    for (i, (y, half)) in rings.into_iter().enumerate() {
+        let tall = match i {
+            0 | 1 => 0.2,
+            2 => 0.3,
+            3 | 4 => 0.3,
+            5 => 0.2,
+            _ => 0.17,
+        };
+        let color = if i % 2 == 0 { [190, 70, 56] } else { [224, 208, 170] };
+        rig.boxed(at, [0.0, y, 0.0], [half, tall, half * 0.72], color);
+        rig.boxed(at, [0.0, y, 0.0], [half * 0.72, tall - 0.01, half], color);
+    }
+    if flame {
+        rig.joint("flame", at);
+        rig.boxed(at, [0.0, 2.52, 0.0], [0.09, 0.14, 0.09], [255, 170, 40]);
+        rig.boxed(at, [0.0, 2.68, 0.0], [0.05, 0.08, 0.05], [255, 232, 130]);
+    }
 }
 
 /// How the oars are being worked.

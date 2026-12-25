@@ -1,0 +1,3 @@
+newmtl cow_egg
+Kd 1 1 1
+map_Kd cow_egg.png

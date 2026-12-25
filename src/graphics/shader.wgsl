@@ -23,7 +23,8 @@ struct Globals {
     weather: vec4<f32>,
     // xyz = torch in the hand, w = on
     torch: vec4<f32>,
-    // x = moon phase: 0 new, 0.5 full
+    // x = moon phase: 0 new, 0.5 full, y = season, z = how far one sees
+    // under water
     moon: vec4<f32>,
     // The square of moving water: xy = its corner, z = its level, w = on.
     waves: vec4<f32>,
@@ -49,6 +50,7 @@ const WAVE_GRID: i32 = 256;
 const WAVE_CELL: f32 = 0.25;
 
 const DEEP: vec3<f32> = vec3<f32>(0.004, 0.035, 0.085);
+const SEA_TOP: f32 = 51.0;
 
 // ---------------------------------------------------------------- helpers
 
@@ -94,11 +96,29 @@ fn sky_gradient(dir: vec3<f32>) -> vec3<f32> {
     return color;
 }
 
+// The open water seen in a direction from below the surface: bright overhead
+// with shafts of sun slanting down, dark beneath.
+fn deep_water(dir: vec3<f32>) -> vec3<f32> {
+    let down = clamp((SEA_TOP - globals.camera.y) / 40.0, 0.0, 1.0);
+    let day = 0.12 + 0.88 * globals.sun_dir.w;
+    let level = mix(vec3<f32>(0.016, 0.17, 0.23), vec3<f32>(0.007, 0.075, 0.145), down);
+    let up = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+    var color = level * (0.35 + 1.1 * up * up);
+    let high = clamp(dir.y, 0.0, 1.0);
+    let lean = dir.xz / max(dir.y + 0.35, 0.1) - globals.light_dir.xz * 0.5;
+    let shafts = value_noise(vec2<f32>(atan2(lean.y, lean.x) * 5.0, globals.camera.w * 0.25));
+    color += vec3<f32>(0.05, 0.2, 0.22) * (high * high * (0.5 + shafts * shafts * 1.6)) * (1.0 - 0.6 * down);
+    return color * day;
+}
+
 fn apply_fog(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let offset = world - globals.camera.xyz;
     if globals.zenith.a > 0.5 {
-        let murk = smoothstep(1.0, 30.0, length(offset));
-        return mix(color, DEEP * (0.3 + globals.sun_dir.w), murk);
+        // Water takes the red out first.
+        let far = length(offset);
+        let kept = color * exp(-far * vec3<f32>(0.022, 0.005, 0.004));
+        let murk = 1.0 - exp(-pow(far / globals.moon.z * 1.9, 1.6));
+        return mix(kept, deep_water(offset / max(far, 0.001)), murk);
     }
     let d = length(offset.xz) + max(0.0, abs(offset.y) - 40.0);
     let amount = smoothstep(globals.fog.x, globals.fog.y, d);
@@ -333,6 +353,18 @@ fn shade(input: VertexOut) -> vec4<f32> {
         let open = smoothstep(0.35, 0.9, input.sky_light);
         light += globals.light_color.rgb * facing * open * shadow_at(input.world, normal);
     }
+    // Sunlight through the waves dances over whatever lies below.
+    if globals.zenith.a > 0.5 && input.world.y < SEA_TOP && normal.y > -0.5 {
+        let t = globals.camera.w;
+        let p = input.world.xz + input.world.y * 0.35;
+        let web = abs(value_noise(p * 1.1 + vec2<f32>(t * 0.5, t * 0.3)) - value_noise(p * 1.3 + vec2<f32>(9.0 - t * 0.4, t * 0.45)));
+        let bright = pow(clamp(1.0 - web * 3.4, 0.0, 1.0), 4.0);
+        light += (globals.light_color.rgb * 0.6 + globals.ambient.rgb * 0.4) * bright * sky * sides[input.face];
+    }
+    // Light scattered in the water reaches the sides and undersides too.
+    if globals.zenith.a > 0.5 && input.world.y < SEA_TOP {
+        light += globals.ambient.rgb * vec3<f32>(0.3, 0.45, 0.5) * input.sky_light;
+    }
     light += vec3<f32>(1.25, 0.62, 0.26) * pow(input.glow, 2.0) * sides[input.face];
     if globals.torch.w > 0.5 {
         let away = distance(input.world, globals.torch.xyz);
@@ -547,7 +579,7 @@ fn fs_sky(input: ScreenOut) -> @location(0) vec4<f32> {
     let far = world_behind(input.uv, 1.0);
     let dir = normalize(far - globals.camera.xyz);
     if globals.zenith.a > 0.5 {
-        return vec4<f32>(DEEP * (0.3 + globals.sun_dir.w), 1.0);
+        return vec4<f32>(deep_water(dir), 1.0);
     }
     var color = sky_gradient(dir);
     let clear = 1.0 - globals.light_color.a;
@@ -587,7 +619,7 @@ fn fs_sky(input: ScreenOut) -> @location(0) vec4<f32> {
 @group(0) @binding(0) var post_texture: texture_2d<f32>;
 @group(0) @binding(1) var post_sampler: sampler;
 struct Post {
-    // x = seconds, y = underwater, z = heat
+    // x = seconds, y = underwater (2 behind a mask), z = heat
     state: vec4<f32>,
     // xy = the sun on screen, z = flare strength, w = width / height
     sun: vec4<f32>,
@@ -621,8 +653,8 @@ fn flare(uv: vec2<f32>) -> vec3<f32> {
 @fragment
 fn fs_post(input: ScreenOut) -> @location(0) vec4<f32> {
     var uv = input.uv;
-    if post.state.y > 0.5 {
-        uv += vec2<f32>(sin(uv.y * 24.0 + post.state.x * 2.2), cos(uv.x * 20.0 + post.state.x * 1.8)) * 0.003;
+    if post.state.y > 0.5 && post.state.y < 1.5 {
+        uv += vec2<f32>(sin(uv.y * 24.0 + post.state.x * 2.2), cos(uv.x * 20.0 + post.state.x * 1.8)) * 0.0018;
     }
     // Hot air wobbles, more toward the ground.
     if post.state.z > 0.0 {
@@ -630,8 +662,10 @@ fn fs_post(input: ScreenOut) -> @location(0) vec4<f32> {
         uv.x += sin(uv.y * 90.0 - post.state.x * 7.0) * 0.0028 * post.state.z * low;
     }
     var color = textureSample(post_texture, post_sampler, uv).rgb;
-    if post.state.y > 0.5 {
-        color = color * vec3<f32>(0.55, 0.82, 1.05) + vec3<f32>(0.0, 0.01, 0.025);
+    if post.state.y > 1.5 {
+        color = color * vec3<f32>(0.92, 1.0, 1.04);
+    } else if post.state.y > 0.5 {
+        color = color * vec3<f32>(0.86, 0.97, 1.03) + vec3<f32>(0.0, 0.006, 0.012);
     }
     // Leave normal colours alone and roll off only the very bright.
     let knee = vec3<f32>(0.8);
@@ -653,21 +687,30 @@ struct FxOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) data: vec4<f32>,
+    @location(2) world: vec3<f32>,
 };
 
 @vertex
 fn vs_fx(@location(0) position: vec3<f32>, @location(1) color: vec4<f32>, @location(2) data: vec4<f32>) -> FxOut {
-    return FxOut(globals.view_proj * vec4<f32>(position, 1.0), color, data);
+    return FxOut(globals.view_proj * vec4<f32>(position, 1.0), color, data, position);
 }
 
 @fragment
 fn fs_fx(input: FxOut) -> @location(0) vec4<f32> {
+    if input.data.z > 2.5 {
+        // A block face in the hand, on the ground or in a machine.
+        let picture = textureSampleLevel(tiles, tile_sampler, input.data.xy, i32(input.data.w + 0.5), 0.0);
+        if picture.a < 0.5 {
+            discard;
+        }
+        return vec4<f32>(apply_fog(to_linear(picture.rgb * input.color.rgb), input.world), 1.0);
+    }
     if input.data.z > 1.5 {
         let texel = skin_at(input.data.xy);
         if texel.a < 0.5 {
             discard;
         }
-        return vec4<f32>(to_linear(texel.rgb * input.color.rgb), 1.0);
+        return vec4<f32>(apply_fog(to_linear(texel.rgb * input.color.rgb), input.world), 1.0);
     }
     if input.data.z > 0.5 {
         // Cracks: jagged lines spreading from the middle as `amount` grows.
@@ -684,7 +727,7 @@ fn fs_fx(input: FxOut) -> @location(0) vec4<f32> {
         }
         return vec4<f32>(0.0, 0.0, 0.0, 0.72);
     }
-    return vec4<f32>(to_linear(input.color.rgb), input.color.a);
+    return vec4<f32>(apply_fog(to_linear(input.color.rgb), input.world), input.color.a);
 }
 
 // ---------------------------------------------------------------- overlays
@@ -693,15 +736,25 @@ fn fs_fx(input: FxOut) -> @location(0) vec4<f32> {
 struct UiOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec4<f32>,
+    // Where on the sheet of icons, or below zero for plain colour.
+    @location(1) uv: vec2<f32>,
 };
 
+@group(0) @binding(0) var icon_sheet: texture_2d<f32>;
+@group(0) @binding(1) var icon_sampler: sampler;
+
 @vertex
-fn vs_ui(@location(0) position: vec2<f32>, @location(1) color: vec4<f32>) -> UiOut {
-    return UiOut(vec4<f32>(position, 0.0, 1.0), color);
+fn vs_ui(@location(0) position: vec2<f32>, @location(1) color: vec4<f32>, @location(2) uv: vec2<f32>) -> UiOut {
+    return UiOut(vec4<f32>(position, 0.0, 1.0), color, uv);
 }
 
 @fragment
 fn fs_ui(input: UiOut) -> @location(0) vec4<f32> {
+    if input.uv.x >= 0.0 {
+        // Colours on the sheet are already multiplied by their alpha.
+        let icon = textureSampleLevel(icon_sheet, icon_sampler, input.uv, 0.0);
+        return vec4<f32>(to_linear(icon.rgb / max(icon.a, 0.001) * input.color.rgb), icon.a * input.color.a);
+    }
     return vec4<f32>(to_linear(input.color.rgb), input.color.a);
 }
 

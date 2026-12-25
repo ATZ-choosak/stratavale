@@ -1,0 +1,3 @@
+newmtl warm_coat
+Kd 1 1 1
+map_Kd warm_coat.png
