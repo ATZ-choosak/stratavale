@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod game;
 mod graphics;
+mod net;
 mod noise;
 mod storage;
 mod ui;

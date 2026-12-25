@@ -3,10 +3,10 @@
 
 use glam::{IVec3, Vec3};
 
-use super::Terrain;
 use super::colony::{Colony, Job};
 use super::mobs::ray_box;
 use super::walk;
+use super::{Terrain, fresh_id};
 use crate::noise::hash;
 use crate::world::village::{self, HOUSES, STALLS, Setting, Speciality, Village};
 
@@ -59,6 +59,7 @@ impl Role {
 
 #[derive(Clone, Debug)]
 pub struct Villager {
+    pub id: u32,
     pub role: Role,
     pub village: Village,
     /// Centre of the feet.
@@ -87,6 +88,30 @@ pub struct Villager {
 }
 
 impl Villager {
+    /// One that another machine moves.
+    pub fn told(id: u32, role: Role, village: Village, position: Vec3) -> Self {
+        Self {
+            id,
+            role,
+            village,
+            position,
+            yaw: 0.0,
+            stride: 0.0,
+            gait: 0.0,
+            settler: None,
+            asleep: false,
+            bed: (IVec3::ZERO, IVec3::X),
+            post: position,
+            beside: position,
+            target: position,
+            way: Vec::new(),
+            bound_for: position,
+            wait: 0.0,
+            stuck: 0.0,
+            opened: None,
+        }
+    }
+
     /// Distance along a ray to this person, if it meets them.
     pub fn hit(&self, origin: Vec3, direction: Vec3) -> Option<f32> {
         let (half, height) = SIZE;
@@ -125,6 +150,7 @@ impl Folk {
                 None => stand(&village, ((i - STALLS.len()) as i32 * 4 - 8, -2)),
             };
             self.list.push(Villager {
+                id: fresh_id(),
                 role,
                 village,
                 position: post,
@@ -180,6 +206,7 @@ impl Folk {
             let post = floor_by(board, IVec3::ZERO, terrain).as_vec3() + Vec3::new(0.5, 0.0, 0.5);
             let start = if night { beside } else { post };
             self.list.push(Villager {
+                id: fresh_id(),
                 role: trade_of(settler.job),
                 village,
                 position: start,
@@ -201,11 +228,18 @@ impl Folk {
         }
     }
 
-    pub fn update(&mut self, dt: f32, terrain: &impl Terrain, player: Vec3, daylight: f32) {
+    pub fn update(&mut self, dt: f32, terrain: &impl Terrain, players: &[Vec3], daylight: f32) {
         let night = daylight < 0.3;
-        let far = |v: &Village| (v.centre.as_vec3() - player).with_y(0.0).length();
+        let nearest = |to: Vec3| {
+            let far = |p: &Vec3| (*p - to).with_y(0.0).length();
+            players.iter().copied().min_by(|a, b| far(a).total_cmp(&far(b)))
+        };
+        let far = |v: &Village| {
+            let centre = v.centre.as_vec3();
+            nearest(centre).map_or(f32::INFINITY, |p| (centre - p).with_y(0.0).length())
+        };
         self.list.retain(|p| far(&p.village) < SLEEP);
-        for village in terrain.villages(player.x as i32, player.z as i32, WAKE as i32) {
+        for village in players.iter().flat_map(|p| terrain.villages(p.x as i32, p.z as i32, WAKE as i32)) {
             let ready = terrain.loaded(village.centre);
             if ready && far(&village) < WAKE && !self.list.iter().any(|p| p.village.cell == village.cell) {
                 let first = self.list.len();
@@ -226,12 +260,13 @@ impl Folk {
             if !terrain.loaded(person.position.floor().as_ivec3()) {
                 continue;
             }
+            let Some(player) = nearest(person.position) else { continue };
             person.wait -= dt;
             // Shuts the door behind them once well through.
             if let Some(door) = person.opened {
                 let middle = door.as_vec3() + Vec3::new(0.5, 0.0, 0.5);
                 if (person.position - middle).with_y(0.0).length() > 1.1 {
-                    if (player - middle).with_y(0.0).length() > 0.9 {
+                    if (nearest(middle).unwrap_or(player) - middle).with_y(0.0).length() > 0.9 {
                         self.doors.push((door, false));
                     }
                     person.opened = None;
@@ -404,7 +439,7 @@ mod tests {
         let mut run = |folk: &mut Folk, daylight: f32, seconds: u32| {
             for _ in 0..seconds * 30 {
                 let before: Vec<Vec3> = folk.list.iter().map(|p| p.position).collect();
-                folk.update(1.0 / 30.0, &land, player, daylight);
+                folk.update(1.0 / 30.0, &land, &[player], daylight);
                 for (person, was) in folk.list.iter().zip(before) {
                     assert!(person.position.distance(was) < 1.2, "jumped from {was} to {}", person.position);
                 }

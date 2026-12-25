@@ -1,7 +1,7 @@
 //! One player in one world: moving, breaking, placing and fighting.
 
 use crate::game::colony::Colony;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use glam::{IVec3, Vec3};
 
@@ -21,6 +21,8 @@ use super::season::Season;
 use super::sky::Weather;
 use super::terrain::raycast_until;
 use super::vehicles::{Craft, Splash, Vehicle};
+use company::Moment;
+
 use super::{FELT, HUNGRY, Hit, Inventory, MAX_FOOD, Mode, Stack, Terrain, Vitals, raycast};
 use crate::noise;
 use crate::world::block::{Block, Feed, Fluid, Tool};
@@ -30,6 +32,7 @@ use crate::world::fluid::Fluids;
 use crate::world::supported;
 
 mod comforts;
+mod company;
 mod crafting;
 mod diving;
 mod farming;
@@ -41,9 +44,10 @@ mod storage;
 mod village;
 mod weapons;
 pub use comforts::{DOZE, Lid, NAP_FADE, NAP_WATCH, Nap};
+pub use company::{Body, Peer, Report};
 pub use raids::{BOUNTY, CLEARED, PAID, Raid};
 pub use storage::{CHEST_SLOTS, Chest, Hold};
-pub use village::{Market, Trading};
+pub use village::{Bounty, Market, Trading};
 
 pub use crafting::{Made, Making};
 pub use diving::Gear;
@@ -64,19 +68,40 @@ const EAT_SECONDS: f32 = 1.3;
 pub const CAN_HOLDS: u32 = 16;
 
 /// Mouse buttons held this frame.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, Debug)]
 pub struct Buttons {
     pub attack: bool,
     pub place: bool,
 }
 
-/// One game in progress.
 /// Seconds a message about the world stays up.
 const NOTE_SHOWN: f32 = 5.0;
 /// Seconds the news of a finished craft stays up.
 pub const MADE_SHOWN: f32 = 4.0;
 
+/// One game in progress. What belongs to a player is that of the one at hand;
+/// see `company` for how the others get their turn.
 pub struct Session {
+    /// Everyone else in the world, on the machine that runs it.
+    pub guests: Vec<Body>,
+    /// Everyone else as they look, on a machine that does not.
+    pub peers: Vec<Peer>,
+    pub name: String,
+    /// False for a guest still loading the world.
+    pub settled: bool,
+    /// What a guest did that has not been worked through.
+    reports: VecDeque<Report>,
+    /// Times the game itself has moved the player.
+    pub jumps: u32,
+    was: Moment,
+    /// Keys and buttons as of this step.
+    keys: Input,
+    hands: Buttons,
+    /// How far the player's movements carry.
+    stir: f32,
+    pub headlamp: bool,
+    /// Where in `cues` this step's begin.
+    heard_from: usize,
     pub farm: Farm,
     /// Splashes left in the watering can.
     pub can_water: u32,
@@ -169,6 +194,8 @@ pub struct Session {
     /// The chest or vehicle being looked into, and a wish to show it.
     pub hold_open: Option<Hold>,
     pub open_hold: bool,
+    /// Whether the open chest has been shown since it was opened.
+    hold_shown: bool,
     /// Arrows in the air.
     pub arrows: Vec<Arrow>,
     /// How long the bow has been drawn, 0 when it is not.
@@ -222,6 +249,19 @@ pub struct Session {
 impl Session {
     pub fn new(mode: Mode, spawn: Vec3) -> Self {
         Self {
+            guests: Vec::new(),
+            peers: Vec::new(),
+            name: String::new(),
+            settled: true,
+            reports: VecDeque::new(),
+            jumps: 0,
+            was: Moment::default(),
+            keys: Input::default(),
+            hands: Buttons::default(),
+            stir: 0.0,
+            headlamp: false,
+            heard_from: 0,
+            hold_shown: false,
             id: PlayerId::default(),
             mode,
             progress: Progress::default(),
@@ -312,12 +352,15 @@ impl Session {
         }
     }
 
+    /// Changes the rules, which are the same for everyone.
     pub fn set_mode(&mut self, mode: Mode) {
-        self.mode = mode;
-        self.mining = None;
-        if mode == Mode::Survival {
-            self.player.flying = false;
-        }
+        self.everyone(|s| {
+            s.mode = mode;
+            s.mining = None;
+            if mode == Mode::Survival {
+                s.player.flying = false;
+            }
+        });
     }
 
     /// Looks for stations in reach, for the crafting screen.
@@ -338,7 +381,8 @@ impl Session {
                 if self.mode != Mode::Creative {
                     return false;
                 }
-                self.inventory.slots[slot] = Some(Stack { block, count: 1 });
+                let Some(slot) = self.inventory.slots.get_mut(slot) else { return false };
+                *slot = Some(Stack { block, count: 1 });
             }
             Action::ClearSlot(slot) => {
                 if let Some(slot) = self.stack_mut(slot) {
@@ -352,6 +396,8 @@ impl Session {
             Action::Sell(slot) => return self.sell(slot),
             Action::Deliver(index) => return self.deliver(index),
             Action::Invite => return self.invite(),
+            Action::LowerWeapon => self.lower_weapon(),
+            Action::CloseHold => self.hold_open = None,
             Action::NextJob(index) => {
                 let Some(colony) = &mut self.colony else { return false };
                 colony.next_job(index);
@@ -378,6 +424,8 @@ impl Session {
         self.riding = None;
         self.bandits.calm();
         self.player.teleport(spawn);
+        self.jumps += 1;
+        self.nap = None;
         self.vitals = Vitals::default();
         self.mining = None;
         self.making = None;
@@ -411,18 +459,78 @@ impl Session {
         }
     }
 
+    /// One step of the world and everyone in it. The keys and buttons are those
+    /// of the player at hand; guests send their own.
     pub fn update(&mut self, input: Input, buttons: Buttons, dt: f32, terrain: &mut impl Terrain) {
-        let (grounded, sinking) = (self.player.on_ground, self.player.velocity.y);
-        let was_wet = terrain.block(self.player.position.floor().as_ivec3()).is_water();
-        let health = self.vitals.health;
-        let stride = self.stride;
-        let mut input = input;
-        let mut buttons = buttons;
-        // The sleeper neither walks nor strikes.
-        if self.nap.is_some() {
-            input = Input::default();
-            buttons = Buttons::default();
+        (self.keys, self.hands) = (input, buttons);
+        self.everyone(|s| {
+            s.heard_from = s.cues.len();
+            s.set_off(dt, terrain);
+        });
+        self.roll_vehicles(dt, terrain);
+        self.everyone(|s| {
+            if s.about(terrain) {
+                s.look_out(dt, terrain);
+                s.limbs(dt);
+                s.fare(dt, terrain);
+            }
+        });
+        self.pass_time(dt, terrain);
+        self.everyone(|s| {
+            if s.about(terrain) {
+                s.stir = s.noise();
+                s.look_about(dt, terrain);
+            }
+        });
+        self.live_colony(dt, terrain);
+        self.live_villages(dt, terrain);
+        self.folk_doors(terrain);
+        self.swing_lids(dt, terrain);
+        self.doze_off(dt);
+        self.live_bandits(dt, terrain);
+        self.live_mobs(dt, terrain);
+        self.everyone(|s| {
+            if s.about(terrain) {
+                // The sleeper does not strike.
+                let hands = if s.nap.is_some() { Buttons::default() } else { s.hands };
+                s.attack(hands.attack, dt, terrain);
+                s.place(hands.place, dt, terrain);
+            }
+        });
+        self.fly_arrows(dt, terrain);
+        self.fluids.tick(dt, terrain);
+        self.gather(dt, terrain);
+        self.everyone(|s| {
+            if s.about(terrain) {
+                s.paddle(dt, terrain);
+                s.sound_out(dt, terrain);
+            }
+        });
+        for (kind, at) in self.mobs.calls.drain(..) {
+            self.cues.push((Cue::Call(kind), Some(at)));
         }
+        self.share_cues();
+    }
+
+    /// The first part of a player's step: where they go.
+    fn set_off(&mut self, dt: f32, terrain: &impl Terrain) {
+        let was = Moment {
+            grounded: self.player.on_ground,
+            sinking: self.player.velocity.y,
+            wet: terrain.block(self.player.position.floor().as_ivec3()).is_water(),
+            health: self.vitals.health,
+            stride: self.stride,
+            fallen: 0.0,
+        };
+        // Someone at another machine has already walked there.
+        let guest = self.id != PlayerId::default();
+        let reported = if guest { self.catch_up() } else { 0.0 };
+        self.was = was;
+        if !self.about(terrain) {
+            return;
+        }
+        // The sleeper neither walks nor strikes.
+        let input = if self.nap.is_some() { Input::default() } else { self.keys };
         let survival = self.mode == Mode::Survival;
         // A fresh press of the crouch key steps off.
         // In the air Shift lets a balloon down instead.
@@ -435,6 +543,12 @@ impl Session {
         if survival {
             self.watch_night(terrain);
         }
+        self.was.fallen = if guest { reported } else { self.tread(input, dt, terrain) };
+    }
+
+    /// Walks, swims or flies. Returns how far the player fell if they landed.
+    fn tread(&mut self, mut input: Input, dt: f32, terrain: &impl Terrain) -> f32 {
+        let survival = self.mode == Mode::Survival;
         // Too hungry to run, and the cold stiffens the legs.
         input.sprint &= !survival || self.vitals.food > HUNGRY;
         self.player.pace = if survival && self.vitals.warmth < -FELT { 0.78 } else { 1.0 };
@@ -442,14 +556,18 @@ impl Session {
         if self.sneaking && self.player.on_ground {
             self.player.pace *= 0.4;
         }
-        let gear = self.gear();
-        self.player.fins = if gear.fins { 1.45 } else { 1.0 };
-        let riding = self.riding.is_some();
-        let fallen = if riding { 0.0 } else { self.player.update(input, dt, &|p| terrain.block(p)) };
-        self.roll_vehicles(input, dt, terrain);
-        self.look_out(dt, terrain);
+        self.player.fins = if self.gear().fins { 1.45 } else { 1.0 };
+        if self.riding.is_some() { 0.0 } else { self.player.update(input, dt, &|p| terrain.block(p)) }
+    }
 
-        let speed = if riding { 0.0 } else { self.player.velocity.with_y(0.0).length() };
+    /// How fast the player goes over the ground on their own legs.
+    fn walking(&self) -> f32 {
+        if self.riding.is_some() { 0.0 } else { self.player.velocity.with_y(0.0).length() }
+    }
+
+    /// Moves the legs, and the hand that holds things.
+    fn limbs(&mut self, dt: f32) {
+        let speed = self.walking();
         if self.player.on_ground && !self.player.flying && speed > 0.5 {
             self.bob_phase = (self.bob_phase + speed * dt * 1.7).rem_euclid(std::f32::consts::TAU);
             self.stride = (self.stride + speed * dt * 3.9).rem_euclid(std::f32::consts::TAU);
@@ -465,51 +583,60 @@ impl Session {
             self.lower_weapon();
         }
         self.equip = (self.equip + dt / EQUIP_SECONDS).min(1.0);
+    }
 
-        if self.mode == Mode::Survival {
-            let feet = terrain.block(self.player.position.floor().as_ivec3());
-            let waist = terrain.block((self.player.position + Vec3::Y * 0.9).floor().as_ivec3());
-            let head = terrain.block(self.player.eye().floor().as_ivec3());
-            self.vitals.update(dt, fallen, feet.is_lava() || waist.is_lava(), head.is_water(), gear.tank);
-            let effort = if speed > 6.0 {
-                3.0
-            } else if speed > 0.5 {
-                1.6
-            } else {
-                1.0
-            };
-            let heat = if self.vitals.warmth > FELT { 1.8 } else { 1.0 };
-            self.vitals.digest(dt, effort * heat);
-            let torch = self.inventory.selected_block() == Some(Block::Torch);
-            self.around = climate::surroundings(terrain, self.player.position, self.air, torch);
-            let swimming = !riding && (feet.is_water() || waist.is_water());
-            // A coat carried is a coat worn, and fur is the warmer of the two.
-            let coat: f32 = if self.inventory.count(Block::FurCoat) > 0 {
-                0.6
-            } else if self.inventory.count(Block::Coat) > 0 {
-                0.35
-            } else {
-                0.0
-            };
-            // A diving suit holds the warmth in, out of the water too.
-            let coat = if gear.suit { coat.max(0.45) } else { coat };
-            if self.around.warmth < 0.0 {
-                self.around.warmth = (self.around.warmth + coat).min(0.0);
-            }
-            self.vitals.feel(dt, self.around.warmth, swimming && !gear.suit, self.around.rained_on);
-            self.prick_wait -= dt;
-            if self.prick_wait <= 0.0 && climate::pricked(terrain, self.player.position, 0.3, 1.8) {
-                self.prick_wait = 0.6;
-                self.vitals.hurt(1.0);
-            }
+    /// What falls, water, hunger and the weather do to the body.
+    fn fare(&mut self, dt: f32, terrain: &impl Terrain) {
+        if self.mode != Mode::Survival {
+            return;
         }
+        let (gear, speed) = (self.gear(), self.walking());
+        let feet = terrain.block(self.player.position.floor().as_ivec3());
+        let waist = terrain.block((self.player.position + Vec3::Y * 0.9).floor().as_ivec3());
+        let head = terrain.block(self.player.eye().floor().as_ivec3());
+        self.vitals.update(dt, self.was.fallen, feet.is_lava() || waist.is_lava(), head.is_water(), gear.tank);
+        let effort = if speed > 6.0 {
+            3.0
+        } else if speed > 0.5 {
+            1.6
+        } else {
+            1.0
+        };
+        let heat = if self.vitals.warmth > FELT { 1.8 } else { 1.0 };
+        self.vitals.digest(dt, effort * heat);
+        let torch = self.inventory.selected_block() == Some(Block::Torch);
+        self.around = climate::surroundings(terrain, self.player.position, self.air, torch);
+        let swimming = self.riding.is_none() && (feet.is_water() || waist.is_water());
+        // A coat carried is a coat worn, and fur is the warmer of the two.
+        let coat: f32 = if self.inventory.count(Block::FurCoat) > 0 {
+            0.6
+        } else if self.inventory.count(Block::Coat) > 0 {
+            0.35
+        } else {
+            0.0
+        };
+        // A diving suit holds the warmth in, out of the water too.
+        let coat = if gear.suit { coat.max(0.45) } else { coat };
+        if self.around.warmth < 0.0 {
+            self.around.warmth = (self.around.warmth + coat).min(0.0);
+        }
+        self.vitals.feel(dt, self.around.warmth, swimming && !gear.suit, self.around.rained_on);
+        self.prick_wait -= dt;
+        if self.prick_wait <= 0.0 && climate::pricked(terrain, self.player.position, 0.3, 1.8) {
+            self.prick_wait = 0.6;
+            self.vitals.hurt(1.0);
+        }
+    }
 
-        self.pass_time(dt, terrain);
+    /// How far off animals hear the player.
+    fn noise(&self) -> f32 {
+        if self.mode != Mode::Survival {
+            return 0.0;
+        }
+        let speed = self.walking();
         // A rumbling cart carries a long way; oars are quiet.
         let driven = self.riding.and_then(|i| self.vehicles.get(i)).filter(|v| v.speed.abs() > 0.5);
-        self.mobs.stir = if !survival {
-            0.0
-        } else if let Some(v) = driven {
+        if let Some(v) = driven {
             if v.kind == Craft::Cart || v.revs > 0.5 { 12.0 } else { 5.0 }
         } else if speed < 0.5 {
             3.0
@@ -519,17 +646,18 @@ impl Session {
             16.0
         } else {
             9.0
-        };
-        self.live_colony(dt, terrain);
-        self.live_villages(dt, terrain);
-        self.folk_doors(terrain);
-        self.swing_lids(dt, terrain);
-        self.doze_off(dt);
-        self.live_bandits(dt, terrain);
-        let damage = self.mobs.update(dt, terrain, self.player.position, survival);
-        if damage > 0.0 {
-            let submerged = terrain.block((self.player.position + Vec3::Y * 0.9).floor().as_ivec3()).is_water();
-            self.vitals.hurt(if gear.suit && submerged { damage * 0.5 } else { damage });
+        }
+    }
+
+    /// Moves the animals, and drops what the dead ones leave.
+    fn live_mobs(&mut self, dt: f32, terrain: &impl Terrain) {
+        let (slots, people) = self.people(terrain);
+        let harm = self.mobs.live(dt, terrain, &people);
+        for (slot, damage) in slots.into_iter().zip(harm).filter(|(_, d)| *d > 0.0) {
+            self.as_player(slot, |s| {
+                let submerged = terrain.block((s.player.position + Vec3::Y * 0.9).floor().as_ivec3()).is_water();
+                s.vitals.hurt(if s.gear().suit && submerged { damage * 0.5 } else { damage });
+            });
         }
         for (kind, at) in self.mobs.loot.drain(..) {
             let (meat, most) = kind.meat();
@@ -547,42 +675,66 @@ impl Session {
                 }
             }
         }
-        self.attack(buttons.attack, dt, terrain);
-        self.place(buttons.place, dt, terrain);
-        self.fly_arrows(dt, terrain);
-        self.fluids.tick(dt, terrain);
-        let picked = self.drops.update(dt, terrain, self.player.position, &mut self.inventory);
-        if picked > 0 {
-            self.cues.push((Cue::Pickup, None));
-        }
-        for block in std::mem::take(&mut self.drops.taken) {
-            self.notice(GameEvent::Gathered(block, self.inventory.count(block)));
-        }
+    }
 
-        let feet = self.player.position;
+    /// Lets things on the ground fall, and into the packs of those near.
+    fn gather(&mut self, dt: f32, terrain: &impl Terrain) {
+        let mut slots = Vec::new();
+        for slot in 0..=self.guests.len() {
+            if self.as_player(slot, |s| s.about(terrain)) {
+                slots.push(slot);
+            }
+        }
+        let me = std::iter::once((&self.player, &mut self.inventory));
+        let everyone = me.chain(self.guests.iter_mut().map(|g| (&g.player, &mut g.inventory)));
+        let mut near: Vec<_> = everyone
+            .enumerate()
+            .filter(|(slot, _)| slots.contains(slot))
+            .map(|(_, (player, pack))| (player.position, pack))
+            .collect();
+        self.drops.update(dt, terrain, &mut near);
+        let taken = std::mem::take(&mut self.drops.taken);
+        for (who, block) in taken {
+            self.as_player(slots[who], |s| {
+                if s.cues.last() != Some(&(Cue::Pickup, None)) {
+                    s.cues.push((Cue::Pickup, None));
+                }
+                s.notice(GameEvent::Gathered(block, s.inventory.count(block)));
+            });
+        }
         for at in std::mem::take(&mut self.drops.burnt) {
             self.cues.push((Cue::Burn, Some(at)));
             self.notice(GameEvent::Burned);
         }
-        let afloat = terrain.block((feet + Vec3::Y * 0.6).floor().as_ivec3()).is_water();
-        let swimming = !riding && afloat && !self.player.on_ground && !self.player.flying;
+    }
+
+    /// Eases into and out of the swimming pose.
+    fn paddle(&mut self, dt: f32, terrain: &impl Terrain) {
+        let afloat = terrain.block((self.player.position + Vec3::Y * 0.6).floor().as_ivec3()).is_water();
+        let swimming = self.riding.is_none() && afloat && !self.player.on_ground && !self.player.flying;
         self.swim = (self.swim + if swimming { dt * 4.0 } else { -dt * 5.0 }).clamp(0.0, 1.0);
         if self.swim > 0.0 {
             // Treading water is slow; a swimmer under way strokes faster.
             let effort = 3.0 + self.player.velocity.length().min(5.0) * 0.8;
             self.swim_phase = (self.swim_phase + effort * dt).rem_euclid(std::f32::consts::TAU);
         }
+    }
+
+    /// The sounds of moving about.
+    fn sound_out(&mut self, dt: f32, terrain: &impl Terrain) {
+        let (feet, was, riding) = (self.player.position, self.was, self.riding.is_some());
         let under = terrain.block((feet - Vec3::Y * 0.1).floor().as_ivec3());
         let wet = terrain.block(feet.floor().as_ivec3()).is_water();
         // A foot lands every half turn of the legs.
         let half = std::f32::consts::PI;
-        if self.player.on_ground && (stride / half).floor() != (self.stride / half).floor() && under.is_solid() {
+        let stepped = (was.stride / half).floor() != (self.stride / half).floor();
+        if self.player.on_ground && stepped && under.is_solid() {
             self.cues.push((Cue::Step(under), None));
         }
-        if self.player.on_ground && !grounded && sinking < -7.0 && under.is_solid() {
+        if self.player.on_ground && !was.grounded && was.sinking < -7.0 && under.is_solid() {
             self.cues.push((Cue::Land(under), None));
         }
-        if !riding && wet && !was_wet && sinking < -2.0 {
+        if !riding && wet && !was.wet && was.sinking < -2.0 {
             self.cues.push((Cue::Splash, None));
         }
         self.stroke_wait -= dt;
@@ -590,11 +742,8 @@ impl Session {
             self.stroke_wait = 0.75;
             self.cues.push((Cue::Stroke, None));
         }
-        if self.vitals.health < health {
+        if self.vitals.health < was.health {
             self.cues.push((Cue::Hurt, None));
-        }
-        for (kind, at) in self.mobs.calls.drain(..) {
-            self.cues.push((Cue::Call(kind), Some(at)));
         }
     }
 

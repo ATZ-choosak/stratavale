@@ -770,12 +770,12 @@ fn villagers_move_in_and_go_home_at_night() {
     let land = Home(&world, village);
     let at = Vec3::new(0.5, 80.0, 0.5);
     for _ in 0..600 {
-        s.folk.update(1.0 / 30.0, &land, at, 1.0);
+        s.folk.update(1.0 / 30.0, &land, &[at], 1.0);
     }
     assert_eq!(s.folk.list.len(), 12);
     let day = s.folk.list[0].position;
     for _ in 0..1800 {
-        s.folk.update(1.0 / 30.0, &land, at, 0.0);
+        s.folk.update(1.0 / 30.0, &land, &[at], 0.0);
     }
     assert!(s.folk.list[0].position.distance(day) > 4.0, "went home");
 }
@@ -827,7 +827,7 @@ fn villagers_open_a_door_before_going_through_and_shut_it_after() {
     let (mut opened, mut shut) = (false, false);
     for tick in 0..2400 {
         let daylight = if tick < 600 { 1.0 } else { 0.0 };
-        s.folk.update(1.0 / 30.0, &Home(&world, village), at, daylight);
+        s.folk.update(1.0 / 30.0, &Home(&world, village), &[at], daylight);
         for &(_, open) in &s.folk.doors {
             opened |= open;
             shut |= !open && opened;
@@ -1041,7 +1041,7 @@ fn a_settler_moves_in_once_there_is_a_bed_and_food_and_works_each_day() {
     s.folk.keep_settlers(s.colony.as_ref().unwrap(), &world, s.player.position, false);
     assert_eq!(s.folk.list.len(), 1);
     for _ in 0..30 * 30 {
-        s.folk.update(1.0 / 30.0, &world, s.player.position, 0.0);
+        s.folk.update(1.0 / 30.0, &world, &[s.player.position], 0.0);
     }
     assert!(s.folk.list[0].asleep, "walks to bed at night: {}", s.folk.list[0].position);
 
@@ -1061,7 +1061,8 @@ fn a_balloon_climbs_on_coal_holds_its_height_and_comes_down_softly() {
     }
     let fly = |s: &mut Session, world: &Flat, input: Input, secs: f32| {
         for _ in 0..(secs * 30.0) as usize {
-            s.roll_vehicles(input, 1.0 / 30.0, world);
+            s.keys = input;
+            s.roll_vehicles(1.0 / 30.0, world);
         }
     };
     let up = Input { jump: true, ..Default::default() };

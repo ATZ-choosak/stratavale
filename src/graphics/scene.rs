@@ -1,5 +1,7 @@
 //! Turns the game state into what the renderer draws this frame.
 
+use std::collections::HashSet;
+
 use glam::{IVec3, Vec3};
 
 use crate::game::mobs::{Kind, Mob};
@@ -7,8 +9,9 @@ use crate::game::sky::{Environment, SkyState, Weather};
 use crate::game::{DRAW_SECONDS, Mode, Nap, RELOAD_SECONDS, Session};
 use crate::graphics::fx::{self, Debris, Fall, FxVertex};
 use crate::graphics::models;
-use crate::graphics::renderer::View;
+use crate::graphics::renderer::{View, on_screen};
 use crate::storage::settings::Settings;
+use crate::ui::Label;
 use crate::world::World;
 use crate::world::block::Block;
 use crate::world::chunk::HEIGHT;
@@ -85,6 +88,24 @@ pub fn sun_on_lens(world: &World, eye: Vec3, sun: Vec3) -> f32 {
 pub fn snowy(world: &World, x: i32, z: i32) -> bool {
     let column = world.column(x, z);
     column.biome == Biome::Snowfield || column.biome == Biome::Mountains && column.height >= column.snow_line
+}
+
+/// The names of the other players in sight, and where they go on the screen.
+pub fn labels(world: &World, session: &Session, view: &View, aspect: f32) -> Vec<Label> {
+    let clear = |to: Vec3| {
+        let way = to - view.eye;
+        let steps = (way.length() * 2.0) as i32;
+        (1..steps).all(|i| !world.block((view.eye + way * (i as f32 / steps as f32)).floor().as_ivec3()).is_opaque())
+    };
+    let named = session.others().into_iter().filter(|p| !p.dead && p.nap.is_none()).filter_map(|p| {
+        let top = p.position + Vec3::Y * 2.1;
+        let distance = top.distance(view.eye);
+        if distance > 48.0 || !clear(p.position + Vec3::Y * 1.6) {
+            return None;
+        }
+        Some(Label { name: p.name, at: on_screen(view, aspect, top)?, distance })
+    });
+    named.collect()
 }
 
 pub struct Scene {
@@ -226,18 +247,15 @@ pub fn compose(input: Inputs) -> Scene {
         fx::lightning(&mut effects, eye, Vec3::new(x, height as f32 + 1.0, z), bolt.seed);
     }
 
+    let lights = Lights {
+        world,
+        sky: sky.ambient * 0.9 + sky.light_color * 0.45 + Vec3::splat(0.04),
+        torch: view.torch,
+        headlamp: headlamp.then_some(eye),
+    };
     let mut hand = Vec::new();
     if camera.is_none() && first_person {
-        // Dim the hand under cover, so it matches its surroundings.
-        let head = player.eye().floor().as_ivec3();
-        let covered = world.cover(head.x, head.z).is_none_or(|top| top > head.y + 1);
-        let mut light = if covered { open_air * 0.45 } else { open_air };
-        if session.inventory.selected_block() == Some(Block::Torch) {
-            light = light.max(Vec3::new(1.0, 0.8, 0.55));
-        }
-        if headlamp {
-            light = light.max(Vec3::splat(0.75));
-        }
+        let light = lights.on(player.eye(), true);
         let bob = if settings.bobbing { session.head_bob() } else { (0.0, 0.0) };
         // The jolt fills the first moment of a reload.
         let since = RELOAD_SECONDS - session.reload;
@@ -258,32 +276,32 @@ pub fn compose(input: Inputs) -> Scene {
             eating: session.eating,
             time,
         };
-        fx::hand(&mut hand, &pose, light.max(Vec3::splat(0.18)));
+        fx::hand(&mut hand, &pose, light);
     }
 
     let mut entities = Vec::new();
-    // Lit by the sky, or by whatever lamp is nearer.
-    let lit = |position: Vec3, sky: Vec3| {
-        let at = position.floor().as_ivec3();
-        let covered = world.roofed(at + IVec3::Y * 2);
-        let daylight = if covered { sky * 0.45 } else { sky };
-        daylight.max(Vec3::splat(0.18)).max(lamps(world, at + IVec3::Y))
-    };
+    let lit = |feet: Vec3| lights.on(feet + Vec3::Y, false);
     for mob in &session.mobs.list {
-        models::mob(&mut entities, mob, lit(mob.position, open_air), time);
+        models::mob(&mut entities, mob, lit(mob.position), time);
     }
 
     for person in &session.folk.list {
-        models::villager(&mut entities, person, lit(person.position, open_air));
+        models::villager(&mut entities, person, lit(person.position));
     }
     for lid in &session.lids {
-        fx::chest_lid(&mut entities, lid.at.as_vec3(), lid.quarter, lid.lift, lit(lid.at.as_vec3(), open_air));
+        fx::chest_lid(
+            &mut entities,
+            lid.at.as_vec3(),
+            lid.quarter,
+            lid.lift,
+            lit(lid.at.as_vec3() + Vec3::new(0.5, 0.0, 0.5)),
+        );
     }
     for bandit in &session.bandits.list {
-        models::bandit(&mut entities, bandit, lit(bandit.position, open_air));
+        models::bandit(&mut entities, bandit, lit(bandit.position));
     }
     for (i, v) in session.vehicles.iter().enumerate() {
-        let light = lit(v.position, open_air);
+        let light = lit(v.position);
         let ridden = session.riding == Some(i);
         fx::vehicle(&mut entities, v, ridden, light);
         for &(seat, kind) in &v.riders {
@@ -304,15 +322,42 @@ pub fn compose(input: Inputs) -> Scene {
     for arrow in session.arrows.iter().chain(&session.bandits.arrows) {
         // Not while it is still at the eye.
         if arrow.age > 0.03 {
-            fx::arrow(&mut entities, arrow.position, arrow.velocity, open_air.max(Vec3::splat(0.25)));
+            fx::arrow(&mut entities, arrow.position, arrow.velocity, lit(arrow.position - Vec3::Y));
         }
     }
     for drop in &session.drops.list {
-        fx::dropped(&mut entities, drop, open_air.max(Vec3::splat(0.25)));
+        fx::dropped(&mut entities, drop, lit(drop.position - Vec3::Y * 0.5));
+    }
+    let in_bed = |nap: Nap| lit(nap.foot.as_vec3() + Vec3::new(0.5, 0.0, 0.5));
+    for peer in session.others().into_iter().filter(|p| !p.dead) {
+        let shirt = peer.id.0;
+        if let Some(nap) = peer.nap {
+            models::sleeper(&mut entities, nap.foot, nap.ahead.as_vec3(), in_bed(nap), shirt);
+            continue;
+        }
+        let figure = models::Figure {
+            position: peer.position,
+            yaw: peer.yaw,
+            pitch: peer.pitch,
+            stride: peer.stride,
+            gait: peer.gait,
+            swing: peer.swing,
+            held: peer.held,
+            hurt: peer.hurt,
+            time,
+            flying: peer.flying,
+            swim: peer.swim,
+            stroke: peer.stroke,
+            gear: peer.gear,
+            shirt,
+        };
+        // A torch in the hand shows who holds it.
+        let by_torch = if peer.held == Some(Block::Torch) { Vec3::new(0.95, 0.75, 0.52) } else { Vec3::ZERO };
+        let light = lights.on(peer.position + Vec3::Y * 1.6, true).max(by_torch);
+        models::player(&mut entities, &figure, light);
     }
     if let Some(nap) = session.nap {
-        let light = lit(nap.foot.as_vec3(), open_air);
-        models::sleeper(&mut entities, nap.foot, nap.ahead.as_vec3(), light);
+        models::sleeper(&mut entities, nap.foot, nap.ahead.as_vec3(), in_bed(nap), session.id.0);
     } else if camera.is_none() && !first_person {
         let figure = models::Figure {
             position: player.position,
@@ -328,42 +373,135 @@ pub fn compose(input: Inputs) -> Scene {
             swim: session.swim,
             stroke: session.swim_phase,
             gear: session.gear(),
+            shirt: session.id.0,
         };
-        let head = player.eye().floor().as_ivec3();
-        let covered = world.roofed(head + IVec3::Y);
-        let light = if covered { open_air * 0.45 } else { open_air };
-        let light = if headlamp { light.max(Vec3::splat(0.75)) } else { light };
-        models::player(&mut entities, &figure, light.max(Vec3::splat(0.18)));
+        models::player(&mut entities, &figure, lights.on(player.eye(), true));
     }
 
     Scene { view, sky, outline, fx: effects, hand, entities }
 }
 
-/// The warm light that lamps, torches and lava cast on whoever stands at
-/// `at`. A wall between shades it.
-fn lamps(world: &World, at: IVec3) -> Vec3 {
-    const REACH: i32 = 7;
-    let mut best = 0.0_f32;
-    for p in world.lamps_near(at, REACH) {
-        let off = p - at;
-        if !(-3..=4).contains(&off.y) || off.x.abs() > REACH || off.z.abs() > REACH {
-            continue;
+/// Everything that shines on what moves about, added up the way the shader
+/// does it for the ground, so that people and animals match the place they
+/// stand in.
+struct Lights<'a> {
+    world: &'a World,
+    /// Light under the open sky.
+    sky: Vec3,
+    torch: Option<Vec3>,
+    headlamp: Option<Vec3>,
+}
+
+impl Lights<'_> {
+    /// The light on something whose middle is at `at`. `thorough` follows lamp
+    /// light round corners too.
+    fn on(&self, at: Vec3, thorough: bool) -> Vec3 {
+        let cell = at.floor().as_ivec3();
+        let shade = if self.world.roofed(cell + IVec3::Y) { 0.17 } else { 1.0 };
+        let glow = lamps(self.world, at, thorough);
+        let mut light = self.sky * shade + Vec3::new(1.25, 0.62, 0.26) * glow * glow;
+        if let Some(torch) = self.torch {
+            let reach = (1.0 - at.distance(torch) / 14.0).max(0.0);
+            light += Vec3::new(1.25, 0.66, 0.28) * reach * reach;
         }
-        let level = world.block(p).emission() as i32 - (off.x.abs() + off.y.abs() + off.z.abs());
-        let level = level as f32 / 12.0;
+        if let Some(eye) = self.headlamp {
+            let reach = (1.0 - at.distance(eye) / 30.0).max(0.0);
+            light += Vec3::new(0.8, 0.76, 0.68) * reach * reach;
+        }
+        screen_light(light).max(Vec3::splat(0.18))
+    }
+}
+
+/// How brightly lamps, torches and lava shine at a point, 0..1.
+fn lamps(world: &World, at: Vec3, thorough: bool) -> f32 {
+    const REACH: i32 = 14;
+    let cell = at.floor().as_ivec3();
+    let mut best = 0.0_f32;
+    let mut hidden = false;
+    for p in world.lamps_near(cell, REACH) {
+        let way = p.as_vec3() + Vec3::splat(0.5) - at;
+        // Light loses one level a block, counted along the grid.
+        let level = f32::from(world.block(p).emission()) - way.abs().element_sum();
         if level <= best {
             continue;
         }
-        let way = off.as_vec3();
         let steps = (way.length() * 2.0) as i32;
         let shaded = (1..steps).any(|i| {
-            let between = at.as_vec3() + Vec3::splat(0.5) + way * (i as f32 / steps as f32);
-            let cell = between.floor().as_ivec3();
-            cell != p && world.block(cell).is_opaque()
+            let between = (at + way * (i as f32 / steps as f32)).floor().as_ivec3();
+            between != p && between != cell && world.block(between).is_opaque()
         });
-        if !shaded {
+        if shaded {
+            hidden = true;
+        } else {
             best = level;
         }
     }
-    Vec3::new(1.0, 0.82, 0.6) * best.min(1.0)
+    if thorough && hidden {
+        best = best.max(round_corners(world, cell, best as i32));
+    }
+    best / 15.0
+}
+
+/// The strongest lamp light that finds its way to a cell through the open,
+/// if it is more than `known`.
+fn round_corners(world: &World, from: IVec3, known: i32) -> f32 {
+    const SIDES: [IVec3; 6] = [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z];
+    let mut best = known;
+    let mut seen = HashSet::from([from]);
+    let mut edge = vec![from];
+    for far in 0..15 {
+        // Nothing shines brighter than 14.
+        if 14 - far <= best || seen.len() > 3000 {
+            break;
+        }
+        for &p in &edge {
+            best = best.max(i32::from(world.block(p).emission()) - far);
+        }
+        let mut next = Vec::new();
+        for p in edge.into_iter().flat_map(|p| SIDES.map(|d| p + d)) {
+            let block = world.block(p);
+            if !block.is_opaque() {
+                if seen.insert(p) {
+                    next.push(p);
+                }
+            } else if block.emission() > 0 {
+                // A crystal shines though no light passes through it.
+                best = best.max(i32::from(block.emission()) - far - 1);
+            }
+        }
+        edge = next;
+    }
+    best as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lamps_light_up_whoever_stands_by_them_even_round_a_corner() {
+        let mut world = World::new(7, 2);
+        let at = Vec3::new(8.5, 112.5, 8.5);
+        let start = std::time::Instant::now();
+        while !world.fully_loaded(at) {
+            world.update(at);
+            assert!(start.elapsed().as_secs() < 60, "the world did not load");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let light = |world: &World, thorough| {
+            Lights { world, sky: Vec3::splat(0.02), torch: None, headlamp: None }.on(at, thorough)
+        };
+        let dark = light(&world, true);
+        let torch = IVec3::new(11, 112, 8);
+        world.set_blocks(&[(torch, Block::Torch)]);
+        let lit = light(&world, true);
+        assert!(lit.x > dark.x * 2.0, "{dark} {lit}");
+        assert!(lit.x > lit.z, "the light of a fire is warm");
+        // A wall between: only the light that comes round it is left.
+        let wall: Vec<_> = (-1..=1).flat_map(|y| (-1..=1).map(move |z| IVec3::new(10, 112 + y, 8 + z))).collect();
+        world.set_blocks(&wall.iter().map(|&p| (p, Block::Stone)).collect::<Vec<_>>());
+        let round = light(&world, true);
+        assert_eq!(light(&world, false), dark);
+        assert!(round.x > dark.x && round.x < lit.x, "{dark} {round} {lit}");
+    }
 }

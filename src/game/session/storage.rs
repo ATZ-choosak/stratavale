@@ -42,7 +42,7 @@ impl Session {
 
     /// The stack in a pack slot, or past those in what is open.
     pub fn stack(&self, slot: usize) -> Option<Stack> {
-        let Some(i) = slot.checked_sub(SLOTS) else { return self.inventory.slots[slot] };
+        let Some(i) = slot.checked_sub(SLOTS) else { return *self.inventory.slots.get(slot)? };
         match self.hold_open? {
             Hold::Vehicle(v) => *self.vehicles.get(v)?.cargo.get(i)?,
             Hold::Chest(at) => *self.chests.get(&at)?.get(i)?,

@@ -63,22 +63,28 @@ impl Session {
         self.air.day
     }
 
-    /// Keeps the villagers going and notes where the nearest villages are.
+    /// Keeps the villagers and the markets going.
     pub(super) fn live_villages(&mut self, dt: f32, terrain: &impl Terrain) {
-        let at = self.player.position;
+        let feet: Vec<Vec3> = self.feet().collect();
         if let Some(colony) = &self.colony {
+            let far = |p: &Vec3| p.distance_squared(colony.board.as_vec3());
+            let at = feet.iter().copied().min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or_default();
             self.folk.keep_settlers(colony, terrain, at, self.air.daylight < 0.3);
         } else {
             self.folk.keep_nobody();
         }
-        self.folk.update(dt, terrain, at, self.air.daylight);
+        self.folk.update(dt, terrain, &feet, self.air.daylight);
         if self.market_day != Some(self.air.day) {
             if self.market_day.is_some() {
                 self.market.turn(self.air.day);
             }
             self.market_day = Some(self.air.day);
         }
+    }
 
+    /// Notes where the player is and which way the nearest villages lie.
+    pub(super) fn look_about(&mut self, dt: f32, terrain: &impl Terrain) {
+        let at = self.player.position;
         self.compass_wait -= dt;
         if self.compass_wait > 0.0 {
             return;

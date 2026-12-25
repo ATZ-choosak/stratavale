@@ -12,7 +12,7 @@ use crate::game::mobs::{Kind, Mob};
 use crate::game::sky::{Environment, Weather};
 use crate::game::vehicles::{Craft, Part, Vehicle, surface_at};
 use crate::game::{CHEST_SLOTS, Hold};
-use crate::game::{Mode, Session, Stack};
+use crate::game::{Mode, Person, Session, Stack};
 use crate::graphics::fx::Debris;
 use crate::graphics::renderer::{self, Renderer};
 use crate::graphics::scene;
@@ -188,6 +188,19 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
         stage(&mut world, &mut session);
         settle(&mut world, &mut renderer, focus)?;
     }
+    if options.ui.as_deref() == Some("friends") {
+        for (i, (name, held)) in
+            [("Mali", Some(Block::Torch)), ("Noon", Some(Block::IronPick)), ("Ice", None)].into_iter().enumerate()
+        {
+            let mut friend = session.as_seen();
+            friend.id = crate::game::command::PlayerId(i as u8 + 1);
+            friend.name = name.into();
+            friend.position += Vec3::new(3.6, 0.2, -1.6 + i as f32 * 1.6);
+            friend.yaw = std::f32::consts::PI - 0.3 + 0.3 * i as f32;
+            (friend.held, friend.swing) = (held, 1.0);
+            session.peers.push(friend);
+        }
+    }
     println!("loaded view distance {} in {:.2}s", world.radius, start.elapsed().as_secs_f32());
 
     session.vitals.warmth = options.warmth;
@@ -213,8 +226,9 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
     }
     // Fills any colony or camp in view with its people.
     for _ in 0..90 {
-        session.folk.update(1.0 / 30.0, &world, eye, environment.sky().daylight);
-        session.bandits.update(1.0 / 30.0, &world, &Default::default(), eye, false, false);
+        session.folk.update(1.0 / 30.0, &world, &[eye], environment.sky().daylight);
+        let onlooker = Person { at: eye, survival: false, stir: 0.0, sneaking: false };
+        session.bandits.update(1.0 / 30.0, &world, &Default::default(), &[onlooker]);
     }
     // And the sea with its own, if that is where the camera is.
     if world.block(eye.floor().as_ivec3()).is_water() {
@@ -271,15 +285,16 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
                 "title" => Screen::Title,
                 "worlds" => Screen::Worlds,
                 "create" => Screen::Create,
+                "join" => Screen::Join,
                 "settings" => Screen::Settings,
                 "controls" => Screen::Controls,
                 "crafting" => Screen::Crafting,
                 "achievements" => Screen::Achievements,
-                "pause" => Screen::Paused,
+                "pause" | "lan" => Screen::Paused,
                 "creative" | "creative-food" | "creative-gear" | "creative-build" | "creative-eggs" | "backpack" => {
                     Screen::Inventory
                 }
-                "hud" => Screen::Playing,
+                "hud" | "friends" => Screen::Playing,
                 "cargo" | "chest" => Screen::Cargo,
                 "trade" | "board" => Screen::Trade,
                 "colony" => Screen::Colony,
@@ -331,8 +346,28 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
                 session.vitals.air = 6.0;
             }
             let worlds = [("Green valley".to_string(), Mode::Survival), ("Test".to_string(), Mode::Creative)];
+            let mut lan = ui::Lan { name: "Mali".into(), ..Default::default() };
+            match name {
+                "join" => {
+                    lan.found = vec![crate::net::Found {
+                        address: "192.168.1.5:27430".into(),
+                        world: "Green valley".into(),
+                        players: 2,
+                        fits: true,
+                    }];
+                }
+                "lan" => {
+                    lan.address = Some("192.168.1.5".into());
+                    lan.players = ["Mali", "Noon", "Player"].map(String::from).to_vec();
+                }
+                "friends" => {
+                    lan.labels = scene::labels(&world, &session, &scene.view, WIDTH as f32 / HEIGHT as f32);
+                }
+                _ => {}
+            }
             let state = UiState {
                 screen,
+                lan: &lan,
                 session: &session,
                 settings: &settings,
                 worlds: &worlds,

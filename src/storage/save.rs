@@ -459,6 +459,18 @@ fn write_safely(path: &Path, data: &[u8]) -> io::Result<()> {
     fs::rename(&temp, path)
 }
 
+const GUEST: &str = "guest_";
+
+/// The file of the visitor called `name`. Anything but plain letters and
+/// digits is spelled as numbers, so that no name can lead elsewhere.
+fn guest_file(name: &str) -> String {
+    let plain = |b: u8| match b {
+        b'a'..=b'z' | b'0'..=b'9' => (b as char).to_string(),
+        _ => format!("-{b:02x}"),
+    };
+    format!("{GUEST}{}.txt", name.to_ascii_lowercase().bytes().map(plain).collect::<String>())
+}
+
 pub struct Store {
     root: PathBuf,
 }
@@ -543,6 +555,16 @@ impl Store {
         Ok((meta, edits))
     }
 
+    pub fn save_guest(&self, dir: &Path, name: &str, meta: &WorldMeta) -> io::Result<()> {
+        write_safely(&dir.join(guest_file(name)), meta.to_text().as_bytes())
+    }
+
+    /// What someone who visited this world before left with.
+    pub fn load_guest(&self, dir: &Path, name: &str) -> Option<WorldMeta> {
+        // The line for the world's name is not used but has to be there.
+        WorldMeta::from_text(&fs::read_to_string(dir.join(guest_file(name))).ok()?)
+    }
+
     /// Removes only the files a save consists of, then the empty folder.
     pub fn delete(&self, dir: &Path) -> io::Result<()> {
         if dir.parent() != Some(&self.root) || !dir.join("world.txt").is_file() {
@@ -552,6 +574,12 @@ impl Store {
             match fs::remove_file(dir.join(file)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => {}
+            }
+        }
+        for entry in fs::read_dir(dir)?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(GUEST) && (name.ends_with(".txt") || name.ends_with(".tmp")) {
+                fs::remove_file(entry.path())?;
             }
         }
         fs::remove_dir(dir)
@@ -606,9 +634,19 @@ mod tests {
         let edits = vec![(IVec3::new(-20, 5, 300), Block::Water3), (IVec3::ZERO, Block::Air)];
         store.write(&dir, &meta, &edits).unwrap();
 
-        let (loaded, loaded_edits) = store.load(&dir).unwrap();
+        let (mut loaded, loaded_edits) = store.load(&dir).unwrap();
+        // Numbers are given out afresh each time.
+        for (new, old) in loaded.vehicles.iter_mut().zip(&meta.vehicles) {
+            new.id = old.id;
+        }
         assert_eq!(WorldMeta { played: 0, ..loaded }, WorldMeta { played: 0, ..meta });
         assert_eq!(loaded_edits, edits);
+        for (coins, name) in [(1, "Mali"), (2, "../Mali"), (3, "con")] {
+            store.save_guest(&dir, name, &WorldMeta { coins, ..WorldMeta::new("", 42, Mode::Survival) }).unwrap();
+        }
+        let coins = |name| store.load_guest(&dir, name).map(|m| m.coins);
+        assert_eq!((coins("mali"), coins("../Mali"), coins("con")), (Some(1), Some(2), Some(3)));
+        assert_eq!(coins("Noon"), None);
         assert_eq!(store.list().len(), 2);
 
         store.delete(&dir).unwrap();

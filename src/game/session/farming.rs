@@ -9,31 +9,35 @@ impl Session {
 
     /// Fields grow, days turn and food ages.
     pub(super) fn pass_time(&mut self, dt: f32, terrain: &mut impl Terrain) {
-        if let Some((_, left)) = &mut self.note {
-            *left -= dt;
-            if *left <= 0.0 {
-                self.note = None;
+        self.everyone(|s| {
+            if let Some((_, left)) = &mut s.note {
+                *left -= dt;
+                if *left <= 0.0 {
+                    s.note = None;
+                }
             }
-        }
+        });
         let (day, season) = (self.air.day, self.air.season());
         if let Some(before) = self.day.replace(day)
             && before != day
         {
             self.day_turned = true;
             if self.mode == Mode::Survival {
-                let lost = farm::spoil(&mut self.inventory, season);
-                // What rots is worth digging in.
-                for _ in 0..lost / 2 {
-                    self.inventory.add(Block::Compost);
-                }
-                if lost > 0 {
-                    self.say(format!("{lost} fresh food went bad overnight"));
-                }
+                self.everyone(|s| {
+                    let lost = farm::spoil(&mut s.inventory, season);
+                    // What rots is worth digging in.
+                    for _ in 0..lost / 2 {
+                        s.inventory.add(Block::Compost);
+                    }
+                    if lost > 0 {
+                        s.say(format!("{lost} fresh food went bad overnight"));
+                    }
+                });
             }
             if Season::of(before) != season {
-                self.say(format!("The {} has come", season.name().to_lowercase()));
+                self.announce(format!("The {} has come", season.name().to_lowercase()));
                 if Season::of(before) == Season::Snow {
-                    self.notice(GameEvent::WinterOver);
+                    self.everyone(|s| s.notice(GameEvent::WinterOver));
                 }
             }
         }
@@ -44,9 +48,9 @@ impl Session {
         }
         let (withered, parched) = self.farm.tick(dt, terrain, season, raining);
         if withered > 0 {
-            self.say(format!("{withered} crops withered in the {}", season.name().to_lowercase()));
+            self.announce(format!("{withered} crops withered in the {}", season.name().to_lowercase()));
         } else if parched > 0 {
-            self.say(format!("{parched} crops died of thirst"));
+            self.announce(format!("{parched} crops died of thirst"));
         }
     }
     /// Hoeing, watering, feeding and planting with the right button. True if

@@ -3,8 +3,8 @@
 
 use glam::{IVec3, Vec3};
 
-use crate::game::Terrain;
 use crate::game::climate::pricked;
+use crate::game::{Person, Terrain, fresh_id, nearest};
 use crate::noise;
 use crate::world::block::Block;
 use crate::world::chunk::{HEIGHT, SEA_LEVEL};
@@ -298,7 +298,9 @@ impl Kind {
     }
 }
 
+#[derive(Clone)]
 pub struct Mob {
+    pub id: u32,
     pub kind: Kind,
     /// Centre of the feet.
     pub position: Vec3,
@@ -336,6 +338,7 @@ pub struct Mob {
 impl Mob {
     pub fn new(kind: Kind, position: Vec3) -> Self {
         Self {
+            id: fresh_id(),
             kind,
             position,
             yaw: 0.0,
@@ -452,11 +455,13 @@ pub struct Mobs {
     pub loot: Vec<(Kind, Vec3)>,
     /// Animals that made a noise since last drained.
     pub calls: Vec<(Kind, Vec3)>,
-    /// How far the player's movements carry this moment, for the wary ones.
+    /// How far a lone player's movements carry this moment.
     pub stir: f32,
     /// Places a gunshot has emptied, with the time each stays so.
     quiet: Vec<(Vec3, f32)>,
     spawn_wait: f32,
+    /// Whose turn it is to have animals appear round them.
+    turn: usize,
     rolls: u64,
 }
 
@@ -467,10 +472,12 @@ impl Mobs {
         (noise::hash(self.rolls, 17, 29, 43) % 10_000) as f32 / 10_000.0
     }
 
-    fn spawn(&mut self, player: Vec3, terrain: &impl Terrain) {
+    /// Fills the country round `player`, out of sight of everyone.
+    fn spawn(&mut self, player: Vec3, people: &[Person], terrain: &impl Terrain) {
         for _ in 0..24 {
             let kind = Kind::ALL[(self.roll() * Kind::ALL.len() as f32) as usize % Kind::ALL.len()];
-            if self.list.iter().filter(|m| m.kind == kind).count() >= kind.limit() {
+            let here = |m: &&Mob| m.kind == kind && m.position.distance(player) < DESPAWN;
+            if self.list.iter().filter(here).count() >= kind.limit() {
                 continue;
             }
             let angle = self.roll() * std::f32::consts::TAU;
@@ -479,6 +486,9 @@ impl Mobs {
             let z = (player.z + angle.sin() * distance).floor() as i32;
             let near = |&(at, _): &(Vec3, f32)| (at.x - x as f32).hypot(at.z - z as f32) < BANG_CARRIES;
             if !terrain.loaded(IVec3::new(x, 0, z)) || self.quiet.iter().any(near) {
+                continue;
+            }
+            if people.iter().any(|p| (p.at.x - x as f32).hypot(p.at.z - z as f32) < SPAWN_NEAR - 1.5) {
                 continue;
             }
             // Bears keep away from where people live.
@@ -517,20 +527,31 @@ impl Mobs {
             .map(|(_, m)| (m.heading, m.level))
     }
 
-    /// Moves every animal and returns the damage done to the player.
+    /// Moves every animal round one lone player and returns the damage done.
     pub fn update(&mut self, dt: f32, terrain: &impl Terrain, player: Vec3, survival: bool) -> f32 {
+        let person = Person { at: player, survival, stir: self.stir, sneaking: false };
+        self.live(dt, terrain, &[person])[0]
+    }
+
+    /// Moves every animal and returns the damage done to each of `people`.
+    pub fn live(&mut self, dt: f32, terrain: &impl Terrain, people: &[Person]) -> Vec<f32> {
+        let mut damage = vec![0.0; people.len()];
+        if people.is_empty() {
+            return damage;
+        }
         self.quiet.retain_mut(|(_, left)| {
             *left -= dt;
             *left > 0.0
         });
         self.spawn_wait -= dt;
         if self.spawn_wait <= 0.0 {
-            self.spawn_wait = 0.5;
-            self.spawn(player, terrain);
+            self.spawn_wait = 0.5 / people.len() as f32;
+            self.turn = (self.turn + 1) % people.len();
+            self.spawn(people[self.turn].at, people, terrain);
         }
-        self.list.retain(|m| m.position.distance(player) < DESPAWN && m.position.y > -10.0);
+        let seen = |at: Vec3| people.iter().any(|p| p.at.distance(at) < DESPAWN);
+        self.list.retain(|m| seen(m.position) && m.position.y > -10.0);
 
-        let mut damage = 0.0;
         for i in 0..self.list.len() {
             let [turn, choice, time, look] = std::array::from_fn(|_| self.roll());
             // Fish of a shoal turn together.
@@ -589,8 +610,10 @@ impl Mobs {
                 }
             }
 
+            let Some((who, person)) = nearest(people, mob.position) else { continue };
+            let (player, survival) = (person.at, person.survival);
             let away = mob.position - player;
-            if away.length() < self.stir * mob.kind.wariness() {
+            if away.length() < person.stir * mob.kind.wariness() {
                 mob.scared = mob.scared.max(2.5);
             }
             let mut speed = if mob.moving { mob.kind.speed() } else { 0.0 };
@@ -606,7 +629,7 @@ impl Mobs {
                 Kind::Shark if away.length() < SHARK_SENSE && mob.scared == 0.0 => mob.angry = mob.angry.max(4.0),
                 Kind::Jellyfish if diver && mob.bite_wait <= 0.0 && away.with_y(away.y * 0.5).length() < 0.9 => {
                     mob.bite_wait = 1.5;
-                    damage += STING;
+                    damage[who] += STING;
                 }
                 _ => {}
             }
@@ -620,11 +643,11 @@ impl Mobs {
                     mob.bite_wait = 1.2;
                     if mob.kind == Kind::Shark {
                         // One pass, then it circles round before the next.
-                        damage += SHARK_BITE;
+                        damage[who] += SHARK_BITE;
                         mob.angry = 0.0;
                         mob.scared = 3.5;
                     } else {
-                        damage += BEAR_BITE;
+                        damage[who] += BEAR_BITE;
                     }
                 }
             }

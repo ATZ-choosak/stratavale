@@ -20,6 +20,7 @@ const GUN_RANGE: f32 = 56.0;
 
 #[derive(Clone, Debug)]
 pub struct Arrow {
+    pub id: u32,
     pub position: Vec3,
     pub velocity: Vec3,
     pub age: f32,
@@ -86,6 +87,7 @@ impl Session {
         self.spend(Block::Arrow);
         self.recoil = 1.0;
         self.arrows.push(Arrow {
+            id: crate::game::fresh_id(),
             position: self.player.eye(),
             velocity: look * (ARROW_SLOW + (ARROW_FAST - ARROW_SLOW) * power),
             age: 0.0,
@@ -141,7 +143,7 @@ impl Session {
             if let Some((index, distance)) = mob {
                 let at = arrow.position + along * distance;
                 let harm = ARROW_HARM * (arrow.velocity.length() / ARROW_FAST).min(1.0);
-                self.mobs.shoot(index, self.player.position, harm);
+                self.mobs.shoot(index, arrow.position - arrow.velocity, harm);
                 self.cues.push((Cue::Hit, Some(at)));
                 // Half of those that strike home can be used again.
                 if survival && noise::hash(at.x.to_bits() as u64, at.z.to_bits() as i32, 3, 7).is_multiple_of(2) {

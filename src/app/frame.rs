@@ -13,9 +13,13 @@ impl App {
             self.owed -= TICK;
             self.previous = self.session.player.position;
             self.simulate(TICK);
-            if matches!(self.screen, Screen::Playing | Screen::Crafting) {
+            if self.is_guest() {
+                continue;
+            }
+            if self.is_live() || matches!(self.screen, Screen::Playing | Screen::Crafting) {
                 self.session.work(TICK, &self.world);
             }
+            self.session.guests_work(TICK, &self.world);
         }
         if std::mem::take(&mut self.session.open_hold) && self.screen == Screen::Playing {
             self.set_screen(Screen::Cargo);
@@ -38,7 +42,11 @@ impl App {
 
     /// One step of the game.
     pub(super) fn simulate(&mut self, dt: f32) {
-        if self.screen != Screen::Playing || !self.world.is_loaded(self.session.player.position) {
+        let playing = self.screen == Screen::Playing;
+        if !(playing || self.is_live()) || !self.world.is_loaded(self.session.player.position) {
+            return;
+        }
+        if matches!(&self.net, lan::Net::Guest(guest) if !guest.ready) {
             return;
         }
         if !self.placed {
@@ -50,16 +58,30 @@ impl App {
             self.session.player.teleport(position);
             self.placed = true;
         }
-        self.environment.update(dt, self.settings.day_cycle, self.seed);
+        // The world of several goes on while one of them is in a menu.
+        let (input, buttons) = if playing { (self.input, self.buttons) } else { Default::default() };
+        self.session.headlamp = self.headlamp;
+        if !self.is_guest() {
+            self.environment.update(dt, self.settings.day_cycle, self.seed);
+        }
         let daylight = self.environment.sky().daylight;
         self.session.air =
             Air { daylight, weather: self.environment.weather, rain: self.environment.rain, day: self.environment.day };
-        self.session.update(self.input, self.buttons, dt, &mut self.world);
+        if let lan::Net::Guest(guest) = &mut self.net {
+            guest.step(&mut self.session);
+            guest.report(self.session.follow(input, buttons, dt, &self.world));
+        } else {
+            self.session.update(input, buttons, dt, &mut self.world);
+        }
         if std::mem::take(&mut self.session.slept) {
             // Just after sunrise the next day.
             self.environment.time = 0.03;
             self.environment.day = self.environment.day.wrapping_add(1);
             self.environment.settle();
+        }
+        if let lan::Net::Host(host) = &mut self.net {
+            let blocks = self.world.journal.replace(Vec::new()).unwrap_or_default();
+            host.tell(&mut self.session, &self.environment, &blocks);
         }
         for (cell, block) in self.session.broken.drain(..) {
             self.debris.burst(cell, block);
@@ -80,8 +102,11 @@ impl App {
         if self.since_save >= AUTOSAVE_SECONDS {
             self.save();
         }
-        if self.session.mode == Mode::Survival && self.session.vitals.dead() {
+        let dead = self.session.mode == Mode::Survival && self.session.vitals.dead();
+        if dead && self.screen != Screen::Dead {
             self.set_screen(Screen::Dead);
+        } else if !dead && self.screen == Screen::Dead && self.is_guest() {
+            self.set_screen(Screen::Playing);
         }
     }
 
@@ -105,8 +130,9 @@ impl App {
 
         // Without a world in play, the camera circles above the spawn point.
         let settings_from_title = self.screen == Screen::Settings && self.settings_return == Screen::Title;
-        let menu = self.current.is_none()
-            && (matches!(self.screen, Screen::Title | Screen::Worlds | Screen::Create) || settings_from_title);
+        let in_menu = matches!(self.screen, Screen::Title | Screen::Worlds | Screen::Create | Screen::Join);
+        self.attend();
+        let menu = !self.in_world() && (in_menu || settings_from_title);
         let focus = if menu { self.spawn } else { self.session.player.position };
         let events = self.world.update(focus);
         if let Some(graphics) = &mut self.graphics {
@@ -157,6 +183,12 @@ impl App {
         self.session.player.yaw = true_yaw;
 
         let Some(graphics) = &mut self.graphics else { return };
+        let aspect = graphics.config.width as f32 / graphics.config.height.max(1) as f32;
+        self.lan.labels = if self.screen == Screen::Playing {
+            scene::labels(&self.world, &self.session, &scene.view, aspect)
+        } else {
+            Vec::new()
+        };
         let worlds: Vec<(String, Mode)> = self.worlds.iter().map(|(_, m)| mode_of(m)).collect();
         let state = UiState {
             screen: self.screen,
@@ -166,6 +198,7 @@ impl App {
             page: self.page,
             armed: self.armed,
             form: &self.form,
+            lan: &self.lan,
             mouse: if self.captured { (-1.0, -1.0) } else { self.mouse },
             dragging: self.dragging,
             rebinding: self.rebinding,
@@ -223,7 +256,7 @@ impl App {
         if elapsed >= 0.25 {
             let p = self.session.player.position;
             let fps = self.frames as f32 / elapsed;
-            let title = if self.current.is_some() {
+            let title = if self.current.is_some() || matches!(self.net, lan::Net::Guest(_)) {
                 let column = self.world.column(p.x.floor() as i32, p.z.floor() as i32);
                 format!(
                     "Stratavale | {fps:.0} fps | x {:.0} y {:.0} z {:.0} | {} | {} | {}",

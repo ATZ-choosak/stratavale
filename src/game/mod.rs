@@ -11,6 +11,7 @@ pub mod farm;
 pub mod folk;
 mod inventory;
 pub mod mobs;
+mod people;
 pub mod player;
 pub mod progress;
 pub mod ripples;
@@ -25,9 +26,10 @@ mod walk;
 
 pub use cue::Cue;
 pub use inventory::{HOTBAR, Inventory, Mode, SLOTS, Stack};
-pub use session::Gear;
+pub use people::{Person, fresh_id, nearest};
+pub use session::{Arrow, Body, Bounty, Gear, Making, Peer, Report};
 pub use session::{
-    BOUNTY, Buttons, CAN_HOLDS, CHEST_SLOTS, CLEARED, Chest, DOZE, DRAW_SECONDS, Hold, MADE_SHOWN, Made, Market,
+    BOUNTY, Buttons, CAN_HOLDS, CHEST_SLOTS, CLEARED, Chest, DOZE, DRAW_SECONDS, Hold, Lid, MADE_SHOWN, Made, Market,
     NAP_FADE, NAP_WATCH, Nap, PAID, RELOAD_SECONDS, Session, Trading,
 };
 pub use terrain::{Hit, Terrain, raycast};

@@ -4,6 +4,7 @@ pub mod bench;
 pub mod cli;
 mod frame;
 mod input;
+mod lan;
 pub mod screenshot;
 mod sound;
 mod worlds;
@@ -27,15 +28,16 @@ use crate::game::command::{Action as Deed, Command};
 use crate::game::craft::RECIPES;
 use crate::game::player::{Input, Player};
 use crate::game::sky::{Environment, Weather};
-use crate::game::{Buttons, HOTBAR, Mode, SLOTS, Session, Stack};
+use crate::game::{Buttons, HOTBAR, Mode, SLOTS, Session};
 use crate::graphics::fx::Debris;
 use crate::graphics::renderer::{self, Renderer};
 use crate::graphics::scene;
+use crate::net::{Calling, Search};
 use crate::storage::keys::Bind;
 use crate::storage::save::{self, Store, WorldMeta};
 use crate::storage::settings::{Setting, Settings};
 use crate::ui::ItemTab;
-use crate::ui::{self, Action, CraftView, CreateForm, Drag, Field, Screen, UiState, WORLDS_PER_PAGE};
+use crate::ui::{self, Action, CraftView, CreateForm, Drag, Field, Lan, Screen, UiState, WORLDS_PER_PAGE};
 use crate::world::chunk::HEIGHT;
 use crate::world::worldgen::{Biome, TERRAIN};
 use crate::world::{MeshEvent, World};
@@ -86,7 +88,13 @@ struct App {
     session: Session,
     environment: Environment,
     debris: Debris,
-    /// Folder of the world being played.
+    net: lan::Net,
+    /// A game being called, and those found near by.
+    calling: Option<Calling>,
+    search: Option<Search>,
+    /// What the screens show about playing together.
+    lan: Lan,
+    /// Folder of the world being played, unless it is someone else's.
     current: Option<PathBuf>,
     world_name: String,
     screen: Screen,
@@ -163,6 +171,10 @@ impl App {
             session: Session::new(Mode::Creative, spawn),
             environment: Environment::new(0.1, Weather::Clear),
             debris: Debris::default(),
+            net: lan::Net::default(),
+            calling: None,
+            search: None,
+            lan: Lan::default(),
             current: None,
             world_name: String::new(),
             screen: Screen::Title,
@@ -260,7 +272,10 @@ impl App {
     fn set_screen(&mut self, screen: Screen) {
         // Lets a chest drop its lid.
         if self.screen == Screen::Cargo && screen != Screen::Cargo {
-            self.session.hold_open = None;
+            self.command(Deed::CloseHold);
+        }
+        if self.is_guest() && self.session.draw > 0.0 {
+            self.command(Deed::LowerWeapon);
         }
         self.screen = screen;
         // Keys and buttons held on the old screen must not carry over.
@@ -332,7 +347,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if self.screen == Screen::Create {
+                if matches!(self.screen, Screen::Create | Screen::Join) {
                     self.type_key(&event, event_loop);
                 } else if let PhysicalKey::Code(code) = event.physical_key {
                     self.key(code, event.state.is_pressed(), event.repeat);
@@ -354,6 +369,11 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        // A minimised window is not asked to draw, but others may be waiting
+        // for the world it runs.
+        if self.is_live() && self.last_frame.elapsed().as_millis() > 40 {
+            self.redraw();
+        }
         if let Some(g) = &self.graphics {
             g.window.request_redraw();
         }
@@ -400,6 +420,73 @@ mod tests {
         }
         // A second of falling, give or take one step.
         assert!((fell[0] - fell[1]).abs() < 1.0 && fell[0] > 5.0, "{fell:?}");
+    }
+
+    #[test]
+    fn someone_joins_over_the_network_and_finds_their_things_again() {
+        let root = |who: &str| std::env::temp_dir().join(format!("stratavale-lan-{who}-{}", std::process::id()));
+        let mut here = App::new(Store::new(root("here")), 1);
+        here.form.type_text("Shared");
+        here.form.focus = Field::Seed;
+        here.form.type_text("12345");
+        here.form.mode = Mode::Survival;
+        here.create_world();
+        play_until_loaded(&mut here);
+        let mark = here.session.player.position.floor().as_ivec3() + glam::IVec3::new(0, 9, 0);
+        here.world.set_blocks(&[(mark, Block::Lumen)]);
+        // Only on this machine, so that no firewall asks about it.
+        let host = crate::net::Host::open_at("Shared", ([127, 0, 0, 1], 0).into()).unwrap();
+        let address = format!("127.0.0.1:{}", host.port());
+        here.host_with(host);
+
+        let mut there = App::new(Store::new(root("there")), 2);
+        there.lan.name = "Mali".into();
+        let frame = |app: &mut App| {
+            app.attend();
+            app.world.update(app.session.player.position);
+            app.advance(1.0 / 60.0);
+        };
+        let until = |here: &mut App, there: &mut App, what: &str, done: &dyn Fn(&App, &App) -> bool| {
+            let start = Instant::now();
+            while !done(here, there) {
+                frame(here);
+                frame(there);
+                assert!(start.elapsed() < Duration::from_secs(60), "{what}: {} {}", here.message, there.message);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        for visit in 0..2 {
+            there.join(&address);
+            until(&mut here, &mut there, "getting in", &|h, t| {
+                t.placed && h.session.guests.iter().any(|g| g.settled) && !t.session.peers.is_empty()
+            });
+            assert_eq!((there.seed, there.screen), (12345, Screen::Playing));
+            assert_eq!(there.world.block(mark), Block::Lumen);
+            assert_eq!(there.lan.players, ["Mali", "Player"]);
+            // The host opens a menu, and the world goes on.
+            here.set_screen(if visit == 0 { Screen::Paused } else { Screen::Playing });
+            if visit == 0 {
+                here.session.guests[0].inventory.add(Block::Pearl);
+            }
+            until(&mut here, &mut there, "the pearl", &|_, t| t.session.inventory.count(Block::Pearl) == 1);
+            there.leave_world();
+            assert_eq!((there.screen, there.is_guest()), (Screen::Title, false));
+            until(&mut here, &mut there, "leaving", &|h, _| h.session.guests.is_empty());
+        }
+        // The host closing the game sends everyone home.
+        there.join(&address);
+        until(&mut here, &mut there, "getting in again", &|_, t| t.placed && t.is_guest());
+        here.leave_world();
+        assert_eq!((here.screen, here.is_live()), (Screen::Title, false));
+        until(&mut here, &mut there, "being sent home", &|_, t| !t.is_guest());
+        assert_eq!((there.screen, there.message.as_str()), (Screen::Title, "The game was closed"));
+
+        let saved = here.worlds[0].0.clone();
+        here.store.delete(&saved).unwrap();
+        assert!(!saved.exists());
+        for who in ["here", "there"] {
+            let _ = std::fs::remove_dir_all(root(who));
+        }
     }
 
     #[test]

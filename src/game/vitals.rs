@@ -58,6 +58,12 @@ impl Vitals {
         self.health <= 0.0
     }
 
+    /// As told by the machine that keeps count.
+    pub fn told([health, air, food, warmth, wet, flash]: [f32; 6]) -> Self {
+        let since_hurt = if flash > 0.0 { (1.0 - flash) * HURT_SECONDS } else { 100.0 };
+        Self { health, air, food, warmth, wet, since_hurt, ..Self::default() }
+    }
+
     /// 1 just after damage, fading to 0.
     pub fn flash(&self) -> f32 {
         (1.0 - self.since_hurt / HURT_SECONDS).max(0.0)

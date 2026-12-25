@@ -29,6 +29,14 @@ pub(super) fn view_projection(view: &View, aspect: f32) -> Mat4 {
     projection(view.fov, aspect, far) * glam::camera::rh::view::look_to_mat4(view.eye, view.direction, Vec3::Y)
 }
 
+/// Where a point shows on the screen, from 0 to 1 across and down. None when
+/// it is out of view.
+pub fn on_screen(view: &View, aspect: f32, point: Vec3) -> Option<(f32, f32)> {
+    let at = view_projection(view, aspect) * point.extend(1.0);
+    let (x, y) = (at.x / at.w, at.y / at.w);
+    (at.w > 0.1 && x.abs() < 1.0 && y.abs() < 1.0).then_some(((x + 1.0) / 2.0, (1.0 - y) / 2.0))
+}
+
 /// The sun's orthographic view of the area around the viewer. It moves in
 /// whole shadow texels so edges do not crawl while walking.
 pub(super) fn light_view_projection(eye: Vec3, light: Vec3, size: u32, reach: f32) -> Mat4 {

@@ -45,10 +45,10 @@ impl Session {
     pub(super) fn live_bandits(&mut self, dt: f32, terrain: &impl Terrain) {
         let cleared = self.camps.iter().filter(|(_, f)| *f & CLEARED != 0).map(|(&c, _)| c).collect();
         let hostile = self.mode == Mode::Survival;
-        let at = self.player.position;
-        let blows = self.bandits.update(dt, terrain, &cleared, at, self.sneaking, hostile);
-        if blows.harm > 0.0 {
-            self.vitals.hurt(blows.harm);
+        let (slots, people) = self.people(terrain);
+        let blows = self.bandits.update(dt, terrain, &cleared, &people);
+        for (slot, harm) in slots.into_iter().zip(blows.harm).filter(|(_, h)| *h > 0.0) {
+            self.as_player(slot, |s| s.vitals.hurt(harm));
         }
         for from in blows.loosed {
             self.cues.push((Cue::Twang, Some(from)));
@@ -68,8 +68,14 @@ impl Session {
         }
     }
 
-    /// Picks what to rob: the player's home if they are near it, else a colony.
+    /// Picks what to rob: a player's home if they are near it, else a colony.
     fn plan_raid(&mut self, terrain: &impl Terrain) {
+        for slot in 0..=self.guests.len() {
+            self.as_player(slot, |s| s.draw_raid(terrain));
+        }
+    }
+
+    fn draw_raid(&mut self, terrain: &impl Terrain) {
         let at = self.player.position;
         let near = |p: IVec3| (p.as_vec3() - at).with_y(0.0).length() < WITNESS;
         if let Some(home) = self.home.filter(|&h| near(h)) {
@@ -105,7 +111,7 @@ impl Session {
         self.bandits.raid(target, &from);
         self.raid = Some(Raid { colony, target, age: 0.0, fleeing: false, loot: Vec::new() });
         let what = if colony.is_some() { "the colony" } else { "your home" };
-        self.say(format!("Raiders are coming for {what}!"));
+        self.announce(format!("Raiders are coming for {what}!"));
     }
 
     fn press_raid(&mut self, dt: f32) {
@@ -126,11 +132,11 @@ impl Session {
                 match raid.colony {
                     Some(cell) => {
                         self.market.robbed.insert(cell, self.air.day);
-                        self.say("The colony has been robbed. The shops are shut".into());
+                        self.announce("The colony has been robbed. The shops are shut".into());
                     }
                     None => {
                         raid.loot = self.rob_home(raid.target);
-                        self.say(if raid.loot.is_empty() {
+                        self.announce(if raid.loot.is_empty() {
                             "The raiders found nothing to take".into()
                         } else {
                             "They are making off with your goods! Stop them".into()
@@ -178,10 +184,12 @@ impl Session {
             }
         }
         if raid.colony.is_some() && !raid.fleeing {
-            self.coins += THANKS;
-            self.say(format!("The colony is saved. They give you {THANKS} coins"));
+            self.everyone(|s| {
+                s.coins += THANKS;
+                s.say(format!("The colony is saved. They give you {THANKS} coins"));
+            });
         } else {
-            self.say("The raiders are beaten".into());
+            self.announce("The raiders are beaten".into());
         }
     }
 
@@ -202,8 +210,10 @@ impl Session {
                 return;
             }
             *self.camps.entry(camp.cell).or_default() |= CLEARED;
-            self.say("The camp is cleared. Its chest is yours".into());
-            self.notice(GameEvent::CampCleared);
+            self.everyone(|s| {
+                s.say("The camp is cleared. Its chest is yours".into());
+                s.notice(GameEvent::CampCleared);
+            });
         }
     }
 

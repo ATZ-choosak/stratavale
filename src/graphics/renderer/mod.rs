@@ -17,6 +17,8 @@ use crate::world::mesher::{ChunkMesh, MeshData, Vertex};
 mod gpu;
 mod math;
 
+pub use math::on_screen;
+
 use gpu::*;
 use math::*;
 

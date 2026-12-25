@@ -22,15 +22,21 @@ pub struct Gear {
     pub suit: bool,
 }
 
-impl Session {
-    pub fn gear(&self) -> Gear {
-        let worn = |block| self.inventory.count(block) > 0;
+impl Gear {
+    pub fn of(pack: &Inventory) -> Gear {
+        let worn = |block| pack.count(block) > 0;
         Gear {
             mask: worn(Block::DiveMask),
             tank: worn(Block::AirTank),
             fins: worn(Block::Flippers),
             suit: worn(Block::DiveSuit),
         }
+    }
+}
+
+impl Session {
+    pub fn gear(&self) -> Gear {
+        Gear::of(&self.inventory)
     }
 
     /// Notes coming into a town of the sunken kingdom.

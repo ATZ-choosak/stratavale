@@ -175,6 +175,12 @@ impl Progress {
         self.earned != before
     }
 
+    /// Announces what another machine says was earned.
+    pub fn tell(&mut self, news: Option<usize>) {
+        self.news = news.into_iter().filter(|&i| i < ACHIEVEMENTS.len()).collect();
+        self.news_time = SHOWN;
+    }
+
     pub fn tick(&mut self, dt: f32) {
         self.news_time -= dt;
         if self.news_time <= 0.0 && !self.news.is_empty() {

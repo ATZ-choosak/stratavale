@@ -112,7 +112,7 @@ impl App {
     }
 
     fn mood(&self) -> Mood {
-        if self.current.is_none() {
+        if !self.in_world() {
             return Mood::Menu;
         }
         match self.environment.phase_name() {

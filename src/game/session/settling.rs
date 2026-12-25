@@ -51,7 +51,7 @@ impl Session {
         }
         if terrain.block(board) != Block::JobBoard {
             self.colony = None;
-            self.say("Without its job board the colony breaks up".into());
+            self.announce("Without its job board the colony breaks up".into());
             return;
         }
         let (mut beds, mut chests, mut crops) = (Vec::new(), Vec::new(), Vec::new());
@@ -81,13 +81,13 @@ impl Session {
         }
         let gone = before - colony.settlers.len();
         let taken: Vec<IVec3> = colony.settlers.iter().map(|s| s.bed).collect();
-        let home = self.home;
+        let homes: Vec<_> = self.guests.iter().filter_map(|g| g.home).chain(self.home).collect();
         self.free_beds = beds
             .into_iter()
-            .filter(|&bed| Some(bed) != home && !taken.contains(&bed) && fit_to_sleep(bed, terrain))
+            .filter(|&bed| !homes.contains(&bed) && !taken.contains(&bed) && fit_to_sleep(bed, terrain))
             .collect();
         if gone > 0 {
-            self.say("A settler lost their bed and left".into());
+            self.announce("A settler lost their bed and left".into());
         }
     }
 
@@ -99,7 +99,7 @@ impl Session {
             let near = self
                 .colony
                 .as_ref()
-                .is_some_and(|c| (c.board.as_vec3() - self.player.position).with_y(0.0).length() < 48.0);
+                .is_some_and(|c| self.feet().any(|p| (c.board.as_vec3() - p).with_y(0.0).length() < 48.0));
             if near {
                 self.look_over(terrain);
             }
@@ -116,13 +116,13 @@ impl Session {
         }
         let a_year = colony.settled_a_year();
         if left > 0 {
-            self.say(format!("{left} left your colony for want of food or fire"));
+            self.announce(format!("{left} left your colony for want of food or fire"));
         } else if hungry > 0 && self.colony_day != Some(today) {
-            self.say("Your colonists are going without".into());
+            self.announce("Your colonists are going without".into());
         }
         self.colony_day = Some(today);
         if a_year {
-            self.notice(GameEvent::ColonyYear);
+            self.everyone(|s| s.notice(GameEvent::ColonyYear));
         }
     }
 

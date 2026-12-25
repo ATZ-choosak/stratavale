@@ -82,6 +82,10 @@ pub struct World {
     versions: HashMap<ChunkPos, u64>,
     /// Meshed chunks whose lighting is out of date.
     stale: HashSet<ChunkPos>,
+    /// Where other players are: the ground round them is kept, not drawn.
+    pub others: Vec<Vec3>,
+    /// Changes made since last taken, kept only when someone wants them.
+    pub journal: Option<Vec<(IVec3, Block)>>,
     jobs: Sender<Job>,
     /// A dedicated thread so edits never wait behind world loading.
     urgent: Sender<Vec<MeshJob>>,
@@ -104,6 +108,9 @@ pub fn supported(block: Block, below: Block) -> bool {
 pub fn chunk_of(pos: Vec3) -> ChunkPos {
     ((pos.x.floor() as i32).div_euclid(SIZE), (pos.z.floor() as i32).div_euclid(SIZE))
 }
+
+/// How many chunks round another player are kept loaded.
+const OTHERS_RADIUS: i32 = 6;
 
 fn dist2(a: ChunkPos, b: ChunkPos) -> i32 {
     (a.0 - b.0).pow(2) + (a.1 - b.1).pow(2)
@@ -181,6 +188,8 @@ impl World {
             edits: HashMap::new(),
             versions: HashMap::new(),
             stale: HashSet::new(),
+            others: Vec::new(),
+            journal: None,
             jobs: job_tx,
             urgent: urgent_tx,
             done: done_rx,
@@ -193,12 +202,16 @@ impl World {
         let center = chunk_of(player);
         let mut events = Vec::new();
         let keep = (self.radius + 3).pow(2);
+        let others: Vec<ChunkPos> = self.others.iter().map(|&p| chunk_of(p)).collect();
+        let near = |pos: ChunkPos| {
+            dist2(pos, center) <= keep || others.iter().any(|&o| dist2(pos, o) <= (OTHERS_RADIUS + 2).pow(2))
+        };
 
         while let Ok(done) = self.done.try_recv() {
             match done {
                 Done::Generated(pos, mut chunk) => {
                     self.generating.remove(&pos);
-                    if dist2(pos, center) <= keep {
+                    if near(pos) {
                         for (&(x, y, z), &block) in self.edits.get(&pos).into_iter().flatten() {
                             chunk.set(x, y, z, block);
                         }
@@ -234,7 +247,7 @@ impl World {
             }
         }
 
-        self.chunks.retain(|&pos, _| dist2(pos, center) <= keep);
+        self.chunks.retain(|&pos, _| near(pos));
         let draw_limit = self.radius * self.radius + self.radius;
         self.meshed.retain(|&pos| {
             let visible = dist2(pos, center) <= draw_limit;
@@ -288,6 +301,18 @@ impl World {
                 let _ = self.jobs.send(Job::Generate(pos));
             }
         }
+        for other in others {
+            for offset in disc(OTHERS_RADIUS) {
+                if self.generating.len() >= self.max_in_flight {
+                    return events;
+                }
+                let pos = (other.0 + offset.0, other.1 + offset.1);
+                if !self.chunks.contains_key(&pos) && !self.generating.contains(&pos) {
+                    self.generating.insert(pos);
+                    let _ = self.jobs.send(Job::Generate(pos));
+                }
+            }
+        }
         events
     }
 
@@ -312,6 +337,9 @@ impl World {
             Arc::make_mut(chunk).set(x, p.y, z, block);
             self.edits.entry(pos).or_default().insert((x, p.y, z), block);
             count += 1;
+            if let Some(journal) = &mut self.journal {
+                journal.push((p, block));
+            }
 
             let touches = |d: i32, local: i32| d == 0 || (d == -1 && local == 0) || (d == 1 && local == SIZE - 1);
             for dz in -1..=1 {
@@ -365,6 +393,12 @@ impl World {
                 self.edits.entry(pos).or_default().insert(local, block);
             }
         }
+    }
+
+    /// Changes made on another machine, wherever they are.
+    pub fn receive(&mut self, changes: &[(IVec3, Block)]) {
+        self.load_edits(changes);
+        self.set_blocks(changes);
     }
 
     fn neighborhood(&self, pos: ChunkPos) -> Option<Neighborhood> {

@@ -20,6 +20,7 @@ use crate::game::sky::Weather;
 use crate::game::{
     CAN_HOLDS, DRAW_SECONDS, FELT, HOTBAR, HUNGRY, Inventory, MAX_AIR, MAX_FOOD, Mode, RELOAD_SECONDS, Session,
 };
+use crate::net::{Found, NAME_LIMIT as NAME_LIMIT_ONLINE};
 use crate::noise;
 use crate::storage::keys::Bind;
 use crate::storage::settings::{Setting, Settings};
@@ -55,12 +56,16 @@ const INK: Color = [50, 40, 28, 255];
 pub const WORLDS_PER_PAGE: usize = 5;
 pub const NAME_LIMIT: usize = 22;
 pub const SEED_LIMIT: usize = 20;
+/// An address with a port, like 192.168.100.100:27430.
+const ADDRESS_LIMIT: usize = 21;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     Title,
     Worlds,
     Create,
+    /// Finding someone else's game on the local network.
+    Join,
     Settings,
     /// Choosing keys.
     Controls,
@@ -82,6 +87,75 @@ pub enum Screen {
 pub enum Field {
     Name,
     Seed,
+    /// Who this is, and whom to join.
+    Player,
+    Address,
+}
+
+/// A name over another player's head, by its place on the screen from 0 to 1.
+#[derive(Clone, Debug)]
+pub struct Label {
+    pub name: String,
+    pub at: (f32, f32),
+    pub distance: f32,
+}
+
+/// Playing with others, as far as it shows.
+pub struct Lan {
+    /// Where this world can be joined, while it is open to others.
+    pub address: Option<String>,
+    /// This is someone else's world.
+    pub guest: bool,
+    pub players: Vec<String>,
+    pub labels: Vec<Label>,
+    pub found: Vec<Found>,
+    /// What has been typed on the join screen.
+    pub name: String,
+    pub typed: String,
+    pub focus: Field,
+    pub calling: bool,
+}
+
+impl Default for Lan {
+    fn default() -> Self {
+        Self {
+            address: None,
+            guest: false,
+            players: Vec::new(),
+            labels: Vec::new(),
+            found: Vec::new(),
+            name: String::new(),
+            typed: String::new(),
+            focus: Field::Address,
+            calling: false,
+        }
+    }
+}
+
+impl Lan {
+    pub fn type_text(&mut self, text: &str) {
+        let (target, limit) = match self.focus {
+            Field::Player => (&mut self.name, NAME_LIMIT_ONLINE),
+            _ => (&mut self.typed, ADDRESS_LIMIT),
+        };
+        type_into(target, limit, text);
+    }
+
+    pub fn backspace(&mut self) {
+        match self.focus {
+            Field::Player => self.name.pop(),
+            _ => self.typed.pop(),
+        };
+    }
+}
+
+/// Adds typed characters, skipping ones the font lacks.
+fn type_into(target: &mut String, limit: usize, text: &str) {
+    for c in text.chars() {
+        if target.len() < limit && (c == ' ' || (c.is_ascii() && font::glyph(c) != [0; 7])) {
+            target.push(c);
+        }
+    }
 }
 
 /// What has been entered on the "new world" screen.
@@ -103,20 +177,16 @@ impl CreateForm {
     /// Adds typed characters to the focused box, skipping ones the font lacks.
     pub fn type_text(&mut self, text: &str) {
         let (target, limit) = match self.focus {
-            Field::Name => (&mut self.name, NAME_LIMIT),
             Field::Seed => (&mut self.seed, SEED_LIMIT),
+            _ => (&mut self.name, NAME_LIMIT),
         };
-        for c in text.chars() {
-            if target.len() < limit && (c == ' ' || (c.is_ascii() && font::glyph(c) != [0; 7])) {
-                target.push(c);
-            }
-        }
+        type_into(target, limit, text);
     }
 
     pub fn backspace(&mut self) {
         match self.focus {
-            Field::Name => self.name.pop(),
             Field::Seed => self.seed.pop(),
+            _ => self.name.pop(),
         };
     }
 }
@@ -140,6 +210,11 @@ pub enum Action {
     ToggleWeather,
     SkipTime,
     SaveAndQuit,
+    /// The screen for joining a game, and calling one: typed or found.
+    JoinGame,
+    Join,
+    JoinFound(usize),
+    OpenToLan,
     Respawn,
     Adjust(Setting, i32),
     Controls,
@@ -204,6 +279,7 @@ pub struct UiState<'a> {
     /// World whose delete button was pressed once.
     pub armed: Option<usize>,
     pub form: &'a CreateForm,
+    pub lan: &'a Lan,
     pub mouse: (f32, f32),
     /// Survival slot picked up and waiting to be swapped.
     pub dragging: Option<Drag>,
@@ -269,6 +345,7 @@ pub fn draw(state: &UiState, width: u32, height: u32) -> Frame {
                 c.droplets(vitals.wet, state.time);
             }
             c.blood(state.hurt);
+            c.names(&state.lan.labels);
             if state.crosshair {
                 c.crosshair();
             }
@@ -291,13 +368,15 @@ pub fn draw(state: &UiState, width: u32, height: u32) -> Frame {
         Screen::Title => c.title_screen(state),
         Screen::Worlds => c.worlds_screen(state),
         Screen::Create => c.create_screen(state),
+        Screen::Join => c.join_screen(state),
         Screen::Settings => c.settings_screen(state),
         Screen::Controls => c.controls_screen(state),
         Screen::Paused => c.pause_screen(state),
         Screen::Dead => {
             c.heading("You did not make it");
             c.menu_button(2, "Respawn", Action::Respawn);
-            c.menu_button(3, "Save and quit to title", Action::SaveAndQuit);
+            let leave = if state.lan.guest { "Leave the game" } else { "Save and quit to title" };
+            c.menu_button(3, leave, Action::SaveAndQuit);
         }
     }
     if !state.message.is_empty() && state.screen != Screen::Playing {
@@ -318,6 +397,8 @@ mod tests {
     fn tabbed(screen: Screen, mode: Mode, width: u32, height: u32, item_tab: ItemTab) -> Frame {
         let session = Session::new(mode, Vec3::ZERO);
         let worlds: Vec<(String, Mode)> = (0..7).map(|i| (format!("World {i}"), mode)).collect();
+        let found = Found { address: "10.0.0.5:27430".into(), world: "Home base".into(), players: 2, fits: true };
+        let lan = Lan { found: vec![found; 3], ..Lan::default() };
         let state = UiState {
             screen,
             session: &session,
@@ -326,6 +407,7 @@ mod tests {
             page: 0,
             armed: Some(1),
             form: &CreateForm::default(),
+            lan: &lan,
             mouse: (-1.0, -1.0),
             dragging: Some(Drag::New(Block::Stone)),
             rebinding: None,
@@ -350,6 +432,7 @@ mod tests {
                 Title,
                 Worlds,
                 Create,
+                Join,
                 Settings,
                 Controls,
                 Paused,

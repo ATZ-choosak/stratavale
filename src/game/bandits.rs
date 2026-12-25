@@ -5,10 +5,10 @@ use std::collections::HashSet;
 
 use glam::{IVec3, Vec3};
 
-use super::Terrain;
 use super::mobs::ray_box;
 use super::session::Arrow;
 use super::terrain::raycast_until;
+use super::{Person, Terrain, fresh_id};
 use crate::noise::hash;
 use crate::world::block::Block;
 use crate::world::camp::{Camp, WATCH};
@@ -37,6 +37,7 @@ const BEATS: [(i32, i32); 7] = [(0, 4), (-3, -2), (3, -2), (0, 7), (0, -3), (-3,
 
 #[derive(Clone, Debug)]
 pub struct Bandit {
+    pub id: u32,
     pub camp: Camp,
     pub archer: bool,
     /// Centre of the feet.
@@ -58,6 +59,27 @@ pub struct Bandit {
 }
 
 impl Bandit {
+    /// One that another machine moves.
+    pub fn told(id: u32, camp: Camp, archer: bool, position: Vec3) -> Self {
+        Self {
+            id,
+            camp,
+            archer,
+            position,
+            yaw: 0.0,
+            stride: 0.0,
+            gait: 0.0,
+            health: HEALTH,
+            hurt: 0.0,
+            dying: None,
+            post: position,
+            beat: position,
+            idle: 0.0,
+            alert: 0.0,
+            wait: 0.0,
+        }
+    }
+
     pub fn raider(&self) -> bool {
         self.camp.cell == RAIDERS
     }
@@ -69,10 +91,11 @@ impl Bandit {
     }
 }
 
-/// What a moment of fighting did to the player.
+/// What a moment of fighting did.
 #[derive(Default)]
 pub struct Blows {
-    pub harm: f32,
+    /// The hurt done to each person.
+    pub harm: Vec<f32>,
     /// A bow was loosed, and from where.
     pub loosed: Vec<Vec3>,
 }
@@ -93,6 +116,7 @@ impl Bandits {
 
     fn join(&mut self, camp: Camp, post: Vec3, archer: bool) {
         self.list.push(Bandit {
+            id: fresh_id(),
             camp,
             archer,
             position: post,
@@ -179,21 +203,21 @@ impl Bandits {
         dt: f32,
         terrain: &impl Terrain,
         cleared: &HashSet<(i32, i32)>,
-        player: Vec3,
-        sneaking: bool,
-        hostile: bool,
+        people: &[Person],
     ) -> Blows {
-        let mut blows = Blows::default();
-        let far = |c: &Camp| (c.centre.as_vec3() - player).with_y(0.0).length();
+        let mut blows = Blows { harm: vec![0.0; people.len()], loosed: Vec::new() };
+        let far = |c: &Camp| {
+            let flat = |p: &Person| (c.centre.as_vec3() - p.at).with_y(0.0).length();
+            people.iter().map(flat).fold(f32::INFINITY, f32::min)
+        };
         self.list.retain(|b| far(&b.camp) < SLEEP && b.dying.is_none_or(|t| t < 2.0));
-        for camp in terrain.camps(player.x as i32, player.z as i32, WAKE as i32) {
+        for camp in people.iter().flat_map(|p| terrain.camps(p.at.x as i32, p.at.z as i32, WAKE as i32)) {
             let manned = self.list.iter().any(|b| b.camp.cell == camp.cell);
             if !manned && !cleared.contains(&camp.cell) && far(&camp) < WAKE && terrain.loaded(camp.centre) {
                 self.man(camp);
             }
         }
 
-        let chest = player + Vec3::Y * 1.2;
         for b in &mut self.list {
             b.hurt = (b.hurt - dt).max(0.0);
             if let Some(dead) = &mut b.dying {
@@ -203,8 +227,14 @@ impl Bandits {
             if !terrain.loaded(b.position.floor().as_ivec3()) {
                 continue;
             }
+            // The nearest of those worth fighting, or else anyone.
+            let fair = people.iter().any(|p| p.survival);
+            let far = |p: &Person| p.at.distance_squared(b.position);
+            let foe = people.iter().enumerate().filter(|(_, p)| p.survival || !fair);
+            let Some((who, foe)) = foe.min_by(|x, y| far(x.1).total_cmp(&far(y.1))) else { continue };
+            let (player, sneaking, hostile) = (foe.at, foe.sneaking, foe.survival);
             let eye = b.position + Vec3::Y * 1.5;
-            let to = chest - eye;
+            let to = player + Vec3::Y * 1.2 - eye;
             let distance = to.length();
             let sight = if sneaking { CREPT } else { SIGHT };
             let sees = hostile
@@ -273,22 +303,26 @@ impl Bandits {
                 let aim = to + Vec3::Y * 0.5 * ARROW_FALL * time * time;
                 let stray = Vec3::new(roll(1), roll(2), roll(3)) * 0.09;
                 let velocity = (aim.normalize() + stray).normalize() * ARROW_SPEED;
-                self.arrows.push(Arrow { position: eye, velocity, age: 0.0 });
+                self.arrows.push(Arrow { id: fresh_id(), position: eye, velocity, age: 0.0 });
                 blows.loosed.push(eye);
             } else if flat < 1.5 && (player.y - b.position.y).abs() < 1.6 {
                 b.wait = 1.2;
-                blows.harm += KNIFE_HARM;
+                blows.harm[who] += KNIFE_HARM;
             }
         }
 
-        let (lo, hi) = (player - Vec3::new(0.35, 0.0, 0.35), player + Vec3::new(0.35, 1.8, 0.35));
+        let body = (Vec3::new(0.35, 0.0, 0.35), Vec3::new(0.35, 1.8, 0.35));
         self.arrows.retain_mut(|arrow| {
             arrow.age += dt;
             arrow.velocity.y -= ARROW_FALL * dt;
             let step = arrow.velocity * dt;
             let (along, length) = (step.normalize_or_zero(), step.length());
-            if hostile && ray_box(arrow.position, along, lo, hi).is_some_and(|d| d <= length) {
-                blows.harm += ARROW_HARM;
+            let struck = people.iter().position(|p| {
+                let met = ray_box(arrow.position, along, p.at - body.0, p.at + body.1);
+                p.survival && met.is_some_and(|d| d <= length)
+            });
+            if let Some(who) = struck {
+                blows.harm[who] += ARROW_HARM;
                 return false;
             }
             if raycast_until(arrow.position, along, length, terrain, Block::is_solid).is_some() {

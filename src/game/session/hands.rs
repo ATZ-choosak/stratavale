@@ -138,10 +138,16 @@ impl Session {
             if terrain.block(other).bed_state().is_some() {
                 terrain.set_block(other, Block::Air);
             }
-            if self.home == Some(if head { other } else { p }) {
-                self.home = None;
-                self.say("Your bed is gone".into());
-            }
+            let foot = if head { other } else { p };
+            self.everyone(|s| {
+                if s.home == Some(foot) {
+                    s.home = None;
+                    s.say("Your bed is gone".into());
+                }
+                if s.nap.is_some_and(|n| n.foot == foot) {
+                    s.nap = None;
+                }
+            });
         }
         // The other half of a door goes with it.
         if let Some((.., top)) = block.door_state() {
@@ -304,7 +310,7 @@ impl Session {
         let free = |p: IVec3| {
             let there = terrain.block(p);
             let open = there == Block::Air || there.is_liquid() || there.needs_support();
-            open && p.y < HEIGHT && !(block.is_solid() && self.player.overlaps(p))
+            open && p.y < HEIGHT && !(block.is_solid() && self.crowded(p))
         };
         let there = terrain.block(spot);
         // Sea life takes root only in still water, everything else in the dry.
@@ -342,8 +348,8 @@ impl Session {
         let low = if top { p - IVec3::Y } else { p };
         // It will not shut on whoever stands where the plank goes.
         let shut = Block::door(quarter, false, false);
-        let at = self.player.position;
-        if open && [low, low + IVec3::Y].iter().any(|&cell| Player::meets_panel(at, cell, shut)) {
+        let blocked = |at: Vec3| [low, low + IVec3::Y].iter().any(|&cell| Player::meets_panel(at, cell, shut));
+        if open && self.feet().any(blocked) {
             return true;
         }
         terrain.set_block(low, Block::door(quarter, !open, false));

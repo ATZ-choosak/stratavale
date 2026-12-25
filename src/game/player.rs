@@ -34,7 +34,7 @@ pub(super) fn current_at(point: Vec3, block_at: &impl Fn(IVec3) -> Block) -> Vec
     flow.normalize_or_zero() * if fluid == Fluid::Water { 1.5 } else { 0.5 }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, Debug)]
 pub struct Input {
     pub forward: bool,
     pub back: bool,

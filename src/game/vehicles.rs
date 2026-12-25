@@ -7,7 +7,7 @@ use glam::{IVec3, Mat3, Vec3};
 use super::mobs::ray_box;
 use super::player::current_at;
 use super::ripples::Ripples;
-use super::{Stack, Terrain};
+use super::{Stack, Terrain, fresh_id};
 use crate::world::block::Block;
 
 mod built;
@@ -108,6 +108,7 @@ struct Pose {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Vehicle {
+    pub id: u32,
     pub kind: Craft,
     /// Centre of the bottom.
     pub position: Vec3,
@@ -165,6 +166,7 @@ pub struct Vehicle {
 impl Vehicle {
     pub fn new(kind: Craft, position: Vec3, yaw: f32) -> Self {
         Self {
+            id: fresh_id(),
             kind,
             position,
             yaw,
@@ -283,6 +285,14 @@ impl Vehicle {
     /// Where someone on the part at `index` sits.
     pub fn part_point(&self, index: usize) -> Vec3 {
         self.place(self.parts.get(index).map_or(Vec3::Y, |p| p.at))
+    }
+
+    /// Where a passenger sits: in a seat of a machine, or behind the driver.
+    pub fn passenger_point(&self, seat: usize) -> Vec3 {
+        if self.kind == Craft::Built {
+            return self.part_point(seat);
+        }
+        self.place(Vec3::new(-0.8, self.seat_point().y - self.position.y, 0.0))
     }
 
     /// The part of a machine a ray meets first.
@@ -411,6 +421,17 @@ impl Vehicle {
     }
 
     /// Whether a balloon is off the ground.
+    /// Whether it rests on something, for telling another machine.
+    pub fn resting(&self) -> bool {
+        self.grounded
+    }
+
+    /// Takes on how it stands, having stood like `before` a step ago.
+    pub fn told(&mut self, resting: bool, before: Option<&Vehicle>) {
+        self.grounded = resting;
+        self.was = before.unwrap_or(self).pose();
+    }
+
     pub fn aloft(&self) -> bool {
         self.kind == Craft::Balloon && !self.grounded
     }

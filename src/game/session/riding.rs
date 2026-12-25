@@ -90,6 +90,8 @@ impl Session {
                 self.open_hold = true;
             } else if self.seat_at(index).is_some_and(|seat| self.passenger_seat(index, seat)) {
                 return true;
+            } else if self.riding.is_none() && self.driver(index).is_some() {
+                self.join_ride(index);
             } else if !self.hitch(index) && self.riding.is_none() {
                 self.riding = Some(index);
                 self.passenger = None;
@@ -113,6 +115,28 @@ impl Session {
         let Some(kind) = self.inventory.selected_block().and_then(Craft::of) else { return false };
         self.launch_vehicle(kind, terrain);
         true
+    }
+
+    /// Which player drives a vehicle, if anyone.
+    fn driver(&self, index: usize) -> Option<usize> {
+        if self.riding == Some(index) && self.passenger.is_none() {
+            return Some(0);
+        }
+        self.guests.iter().position(|g| g.riding == Some(index) && g.passenger.is_none()).map(|i| i + 1)
+    }
+
+    /// Gets in behind whoever drives, if there is room.
+    fn join_ride(&mut self, index: usize) {
+        let built = self.vehicles[index].kind == Craft::Built;
+        if built || self.guests.iter().any(|g| g.riding == Some(index) && g.passenger.is_some()) {
+            self.say("There is no room left on it".into());
+            return;
+        }
+        self.riding = Some(index);
+        self.passenger = Some(0);
+        self.player.flying = false;
+        self.lower_weapon();
+        self.say("Riding along. Shift gets off".into());
     }
 
     /// Puts the nearest cow to a cart that has none.
@@ -142,13 +166,17 @@ impl Session {
     /// Takes a vehicle out of the world, keeping the rider on the right one.
     fn forget_vehicle(&mut self, index: usize) -> Vehicle {
         let gone = self.vehicles.remove(index);
-        match self.riding {
-            Some(riding) if riding == index => self.riding = None,
-            Some(riding) if riding > index => self.riding = Some(riding - 1),
-            _ => {}
-        }
-        // Its hold is no longer there to look into.
-        self.hold_open = None;
+        self.everyone(|s| {
+            match s.riding {
+                Some(riding) if riding == index => (s.riding, s.passenger) = (None, None),
+                Some(riding) if riding > index => s.riding = Some(riding - 1),
+                _ => {}
+            }
+            // Its hold is no longer there to look into.
+            if matches!(s.hold_open, Some(Hold::Vehicle(_))) {
+                s.hold_open = None;
+            }
+        });
         gone
     }
 
@@ -190,6 +218,10 @@ impl Session {
         let machine = &self.vehicles[index];
         let taken = machine.riders.iter().position(|&(s, _)| usize::from(s) == seat);
         let at = machine.part_point(seat);
+        if self.guests.iter().any(|g| g.riding == Some(index) && g.passenger == Some(seat)) {
+            self.say("That seat is taken".into());
+            return true;
+        }
         if let Some(rider) = taken {
             if self.sneaking {
                 let (_, kind) = self.vehicles[index].riders.remove(rider);
@@ -254,7 +286,7 @@ impl Session {
     /// Sets a parked machine back on the lift as blocks.
     fn take_back(&mut self, index: usize, lift: IVec3, terrain: &mut impl Terrain) {
         let Some(pieces) = vehicles::take_apart(&self.vehicles[index], lift, terrain)
-            .filter(|p| !p.cells.iter().any(|&(c, _)| self.player.overlaps(c)))
+            .filter(|p| !p.cells.iter().any(|&(c, _)| self.crowded(c)))
         else {
             self.say("No room over the lift to set it down".into());
             return;
@@ -290,7 +322,7 @@ impl Session {
         let mut moving = vehicles::structure(lift, terrain).unwrap_or_default();
         moving.push(lift);
         let free = |c: IVec3| moving.contains(&c) || terrain.block(c) == Block::Air || way < 0 && c == lift - IVec3::Y;
-        if moving.iter().any(|&c| !free(c + step) || (c + step).y >= HEIGHT || self.player.overlaps(c + step)) {
+        if moving.iter().any(|&c| !free(c + step) || (c + step).y >= HEIGHT || self.crowded(c + step)) {
             self.say("Something is in the way of the lift".into());
             return;
         }
@@ -435,23 +467,37 @@ impl Session {
         carried.inspect(|&b| self.inventory.remove(b, 1)).is_some()
     }
 
-    /// Moves every vehicle, the ridden one as the keys ask.
-    pub(super) fn roll_vehicles(&mut self, input: Input, dt: f32, terrain: &impl Terrain) {
+    /// Moves every vehicle, the ridden ones as the keys ask.
+    pub(super) fn roll_vehicles(&mut self, dt: f32, terrain: &impl Terrain) {
+        self.chug_wait -= dt;
+        self.follow_water(dt, terrain);
+        self.everyone(|s| s.ride_turn = 0.0);
+        for index in 0..self.vehicles.len() {
+            let yaw = self.vehicles[index].yaw;
+            let driver = self.driver(index);
+            // Fuel and fodder come out of the driver's pack.
+            self.as_player(driver.unwrap_or(0), |s| s.roll(index, driver.is_some(), dt, terrain));
+            self.everyone(|s| {
+                if s.riding == Some(index) {
+                    s.ride_along(s.vehicles[index].yaw - yaw);
+                }
+            });
+        }
+    }
+
+    fn roll(&mut self, index: usize, ridden: bool, dt: f32, terrain: &impl Terrain) {
+        let input = if self.nap.is_some() { Input::default() } else { self.keys };
         let mud = matches!(self.air.weather, Weather::Rain | Weather::Storm) && self.air.rain > 0.5;
         let survival = self.mode == Mode::Survival;
         let axis = |plus: bool, minus: bool| (plus as i32 - minus as i32) as f32;
-        self.chug_wait -= dt;
-        self.ride_turn = 0.0;
-        self.follow_water(dt, terrain);
-        for index in 0..self.vehicles.len() {
-            let ridden = self.riding == Some(index);
+        {
             let vehicle = &mut self.vehicles[index];
             vehicle.knock_time = (vehicle.knock_time - dt).max(0.0);
             if vehicle.knock_time == 0.0 {
                 vehicle.knocks = 0;
             }
             if !terrain.loaded(vehicle.position.floor().as_ivec3()) {
-                continue;
+                return;
             }
             if vehicle.kind == Craft::Balloon {
                 let ask = (input.jump as i32 - input.descend as i32) as f32;
@@ -473,11 +519,8 @@ impl Session {
                 vehicle.fuel = (vehicle.fuel - burn * dt).max(0.0);
             }
             let vehicle = &mut self.vehicles[index];
-            let (throttle, turn) = if ridden && self.passenger.is_none() {
-                (axis(input.forward, input.back), axis(input.right, input.left))
-            } else {
-                (0.0, 0.0)
-            };
+            let (throttle, turn) =
+                if ridden { (axis(input.forward, input.back), axis(input.right, input.left)) } else { (0.0, 0.0) };
             let mut hungry = false;
             if ridden && vehicle.ox && survival && throttle != 0.0 && vehicle.fodder <= 0.0 {
                 if self.burn_one(index, &FODDER) {
@@ -499,7 +542,6 @@ impl Session {
             }
             let vehicle = &mut self.vehicles[index];
             let top = vehicle.top_speed(terrain, mud, hungry);
-            let yaw = vehicle.yaw;
             let splashed = self.splashes.len();
             let moved = vehicle.drive(throttle, turn, top, dt, terrain, &mut self.splashes);
             if throttle != 0.0 && vehicle.kind != Craft::Balloon {
@@ -530,18 +572,13 @@ impl Session {
                 vehicle.ride(&self.ripples, dt);
             }
             if ridden {
-                self.ride_turn = vehicle.yaw - yaw;
-                let vehicle = &mut self.vehicles[index];
                 vehicle.fodder = (vehicle.fodder - moved).max(0.0);
-                // The rider's view swings round with it.
-                self.player.yaw = (self.player.yaw + vehicle.yaw - yaw).rem_euclid(std::f32::consts::TAU);
-                self.seat_rider(index);
             }
         }
     }
 
     /// Keeps the wave square on the water the player is at, and moves it on.
-    fn follow_water(&mut self, dt: f32, terrain: &impl Terrain) {
+    pub(super) fn follow_water(&mut self, dt: f32, terrain: &impl Terrain) {
         let player = self.player.position;
         let near = self.vehicles.iter().filter(|v| v.kind.is_boat() && v.position.distance(player) < 24.0);
         let boat =
@@ -559,9 +596,9 @@ impl Session {
         self.ripples.step();
     }
 
-    fn seat_rider(&mut self, index: usize) {
+    pub(super) fn seat_rider(&mut self, index: usize) {
         let vehicle = &self.vehicles[index];
-        let seat = self.passenger.map_or_else(|| vehicle.seat_point(), |p| vehicle.part_point(p));
+        let seat = self.passenger.map_or_else(|| vehicle.seat_point(), |p| vehicle.passenger_point(p));
         let pitch = self.player.pitch;
         // Teleported, so the ride never counts as a fall.
         self.player.teleport(seat - Vec3::Y * 0.6);
@@ -596,6 +633,7 @@ impl Session {
     /// Steps off beside the vehicle, onto dry ground if there is any near.
     pub(super) fn dismount(&mut self, terrain: &impl Terrain) {
         let Some(index) = self.riding.take() else { return };
+        self.jumps += 1;
         self.passenger = None;
         let Some(vehicle) = self.vehicles.get(index) else { return };
         let (at, forward) = (vehicle.position, vehicle.forward());

@@ -68,6 +68,8 @@ pub struct Settings {
     pub music: i32,
     /// Show the list of first things to do.
     pub tutorial: bool,
+    /// What others see this player called.
+    pub player: String,
     pub keys: Keys,
 }
 
@@ -85,6 +87,7 @@ impl Default for Settings {
             volume: 7,
             music: 5,
             tutorial: true,
+            player: "Player".to_string(),
             keys: Keys::default(),
         }
     }
@@ -127,7 +130,7 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "distance={}\nsensitivity={}\nfov={}\nvsync={}\nshadows={}\nbobbing={}\nclouds={}\nday_cycle={}\nvolume={}\nmusic={}\ntutorial={}\n",
+            "distance={}\nsensitivity={}\nfov={}\nvsync={}\nshadows={}\nbobbing={}\nclouds={}\nday_cycle={}\nvolume={}\nmusic={}\ntutorial={}\nplayer={}\n",
             self.distance,
             self.sensitivity,
             self.fov,
@@ -139,6 +142,7 @@ impl Settings {
             self.volume,
             self.music,
             self.tutorial,
+            self.player,
         ) + &self.keys.to_text()
     }
 
@@ -161,6 +165,7 @@ impl Settings {
                 "volume" => s.volume = number.unwrap_or(s.volume).clamp(0, 10),
                 "music" => s.music = number.unwrap_or(s.music).clamp(0, 10),
                 "tutorial" => s.tutorial = flag.unwrap_or(s.tutorial),
+                "player" => s.player = crate::net::tidy_name(value),
                 key => s.keys.read(key, value.trim()),
             }
         }

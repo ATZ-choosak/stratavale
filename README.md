@@ -18,6 +18,30 @@ name, a seed (a number or any word; empty means random) and a game mode.
 Worlds save every minute, on "Save and quit to title", and when you close the
 window. They are stored in the `saves` folder next to `Cargo.toml`.
 
+## Playing together on a local network
+
+Up to 4 people can play in one world, on machines on the same network.
+
+1. One person opens a world, presses Esc and chooses **Open to LAN**. The menu
+   then shows the address of the machine. The first time, Windows Firewall may
+   ask whether to let the game through: allow it for private networks.
+2. The others choose **Play on LAN** on the title screen, type a name and pick
+   the game from the list. If it does not show up, type the address instead.
+
+- Everyone needs the same version of the game.
+- The world is on the host's machine and stays open while they play. Menus do
+  not pause it. When the host leaves, everyone goes back to the title screen.
+- Each guest has their own backpack, health, coins, home and goals. The host's
+  save keeps them by name, so use the same name to get your things back.
+  Nothing else checks who someone is, so only open a world to people you trust.
+- The colony, chests, vehicles and weather belong to everyone. Only the host
+  changes the mode, weather and time.
+- The night passes only once everyone alive is in bed. Jump to get up again.
+- Someone else can ride along on a cart, boat or balloon that has a driver.
+- Players cannot hurt each other.
+- Only addresses on a local network are answered or called, not the internet.
+  The game uses TCP and UDP port 27430.
+
 ## Settings
 
 Open **Settings** from the title screen or the pause menu: view distance, mouse
@@ -439,18 +463,19 @@ cargo run --release -- --sounds sounds-preview
 
 ## Not yet included
 
-Village reputation and blueprints, tool wear, multiplayer and wall torches. Animals and dropped items are not
+Village reputation and blueprints, tool wear, wall torches, and chat between players. Animals and dropped items are not
 saved.
 
 ## Code
 
 | Folder | Contents |
 | --- | --- |
-| `src/app/` | Window and game loop (`mod.rs`, `frame.rs`), controls (`input.rs`), opening and saving worlds (`worlds.rs`), command line (`cli.rs`), test pictures (`screenshot.rs`) |
+| `src/app/` | Window and game loop (`mod.rs`, `frame.rs`), controls (`input.rs`), opening and saving worlds (`worlds.rs`), playing together (`lan.rs`), command line (`cli.rs`), test pictures (`screenshot.rs`) |
 | `src/audio/` | Sound generator (`synth.rs`) and mixer |
 | `src/world/` | Blocks, chunks, terrain generation, chunk meshes, flowing water and lava |
 | `src/game/` | The player session (`session/`), farming, seasons, commands, crafting, tutorial and achievements, inventory, health, movement, animals, dropped items, time and weather |
 | `src/graphics/` | Renderer and shader, scene building, effects, model loading (`model.rs`), block textures |
+| `src/net/` | Playing together: messages (`message.rs`, `wire.rs`), the host and the guest, finding games |
 | `src/ui/` | Menus (`screens.rs`), HUD and slots (`hud.rs`), drawing basics (`canvas.rs`), pixel font |
 | `src/storage/` | Saved worlds and settings |
 | `src/noise.rs` | Random noise used everywhere |
@@ -476,7 +501,7 @@ Water, lava and particles are still drawn by code.
 Everything with a shape of its own is under `assets/models` as an OBJ file, an
 MTL file and a PNG with its UV layout: tools and items (`items`), bows, muskets
 and arrows (`weapons`), carts and boats (`vehicles`), the player, arms and worn diving gear
-(`player`), animals (`mobs`), and chests, torches, cactus and crops
+(`player`; the other three `body_` files are what guests on LAN wear), animals (`mobs`), and chests, torches, cactus and crops
 (`blocks`). Edit them in Blender or Blockbench, or just paint the PNG, then
 restart the game; nothing needs compiling.
 

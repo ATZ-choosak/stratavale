@@ -21,6 +21,7 @@ impl Canvas {
             entries.push((format!("Continue: {name}"), Action::Continue));
         }
         entries.push(("Worlds".to_string(), Action::Worlds));
+        entries.push(("Play on LAN".to_string(), Action::JoinGame));
         entries.push(("Settings".to_string(), Action::OpenSettings));
         entries.push(("Quit".to_string(), Action::Quit));
         let first = (self.height * 0.46).round();
@@ -72,6 +73,41 @@ impl Canvas {
         self.menu_button(6, "Back", Action::Back);
     }
 
+    pub(super) fn join_screen(&mut self, state: &UiState) {
+        let (u, lan) = (self.unit, state.lan);
+        self.heading("Play on LAN");
+        self.text_box(0, "Your name", &lan.name, "Player", Field::Player, lan.focus);
+        for (i, game) in lan.found.iter().enumerate() {
+            let label = match game.fits {
+                true => format!("{} ({}/{})", game.world, game.players, crate::net::PLAYERS),
+                false => format!("{} - other version", game.world),
+            };
+            self.menu_button(1 + i, &label, Action::JoinFound(i));
+        }
+        if lan.found.is_empty() {
+            let (_, y) = self.row(2);
+            self.centered(y, u, "Looking for games on your network...", DIM);
+        }
+        self.text_box(4, "Address", &lan.typed, "192.168.1.5", Field::Address, lan.focus);
+        self.menu_button(5, if lan.calling { "Calling..." } else { "Join address" }, Action::Join);
+        self.menu_button(6, "Back", Action::Back);
+        let help = "To let others in, open a world, press Esc and choose Open to LAN";
+        self.centered(self.height - 14.0 * u, u, help, DIM);
+    }
+
+    /// The names of other players over their heads.
+    pub(super) fn names(&mut self, labels: &[Label]) {
+        for label in labels {
+            let size = if label.distance < 14.0 { self.unit } else { (self.unit * 0.5).max(1.0) };
+            let (x, y) = (label.at.0 * self.width, label.at.1 * self.height);
+            let width = Self::text_width(&label.name, size);
+            let (left, top) = ((x - width / 2.0).round(), (y - 9.0 * size).round());
+            let r = Rect { x: left - 2.0 * size, y: top - 2.0 * size, w: width + 4.0 * size, h: 11.0 * size };
+            self.rect(r, SHADOW);
+            self.text(left, top, size, &label.name, WHITE);
+        }
+    }
+
     pub(super) fn settings_screen(&mut self, state: &UiState) {
         self.heading("Settings");
         for (i, setting) in Setting::ALL.into_iter().enumerate() {
@@ -107,12 +143,18 @@ impl Canvas {
     pub(super) fn pause_screen(&mut self, state: &UiState) {
         let u = self.unit;
         let mode = state.session.mode;
-        self.heading("Paused");
+        let lan = state.lan;
+        let live = lan.guest || lan.address.is_some();
+        // With others about, the world does not wait.
+        self.heading(if live { "Menu" } else { "Paused" });
         self.menu_button(0, "Resume", Action::Resume);
         self.menu_button(1, "Settings", Action::OpenSettings);
-        self.menu_button(2, &format!("Mode: {}", mode.name()), Action::ToggleMode);
-        let mut row = 3;
-        if mode == Mode::Creative {
+        let mut row = 2;
+        if !lan.guest {
+            self.menu_button(row, &format!("Mode: {}", mode.name()), Action::ToggleMode);
+            row += 1;
+        }
+        if mode == Mode::Creative && !lan.guest {
             let weather = format!("Weather: {}", state.weather.name());
             self.menu_button(row, &weather, Action::ToggleWeather);
             self.menu_button(row + 1, &format!("Time: {}", state.time_name), Action::SkipTime);
@@ -121,7 +163,20 @@ impl Canvas {
             row += 3;
         }
         self.menu_button(row, "Achievements", Action::Achievements);
-        self.menu_button(row + 1, "Save and quit to title", Action::SaveAndQuit);
+        row += 1;
+        if !live {
+            self.menu_button(row, "Open to LAN", Action::OpenToLan);
+            row += 1;
+        }
+        let leave = if lan.guest { "Leave the game" } else { "Save and quit to title" };
+        self.menu_button(row, leave, Action::SaveAndQuit);
+        if live {
+            let (_, y) = self.row(row + 1);
+            if let Some(address) = &lan.address {
+                self.centered(y + 4.0 * u, u, &format!("Open on your network at {address}"), ACCENT);
+            }
+            self.centered(y + 16.0 * u, u, &format!("Playing: {}", lan.players.join(", ")), WHITE);
+        }
         let keys = &state.settings.keys;
         let (bag, drop) = (keys.label(Bind::Inventory), keys.label(Bind::Drop));
         let help = if mode == Mode::Creative {

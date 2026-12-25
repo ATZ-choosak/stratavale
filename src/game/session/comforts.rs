@@ -26,35 +26,26 @@ pub struct Lid {
     pub quarter: u8,
     /// 0 shut to 1 wide open.
     pub lift: f32,
-    /// Whether its contents have been shown since it was last shut.
-    shown: bool,
 }
 
 impl Session {
     pub(super) fn swing_lids(&mut self, dt: f32, terrain: &mut impl Terrain) {
-        if let Some(Hold::Chest(at)) = self.hold_open
-            && !self.lids.iter().any(|l| l.at == at)
-        {
+        let looked = std::iter::once(self.hold_open).chain(self.guests.iter().map(|g| g.hold_open));
+        let held: Vec<IVec3> =
+            looked.filter_map(|h| if let Some(Hold::Chest(at)) = h { Some(at) } else { None }).collect();
+        for &at in &held {
             let block = terrain.block(at);
-            if block.base() == Block::Chest {
-                self.lids.push(Lid { at, quarter: block.quarter(), lift: 0.0, shown: false });
+            if block.base() == Block::Chest && !self.lids.iter().any(|l| l.at == at) {
+                self.lids.push(Lid { at, quarter: block.quarter(), lift: 0.0 });
             }
         }
-        let held = self.hold_open;
-        let show = &mut self.open_hold;
         self.lids.retain_mut(|lid| {
             let block = terrain.block(lid.at);
             if block.base() != Block::Chest {
                 return false;
             }
-            let open = held == Some(Hold::Chest(lid.at));
+            let open = held.contains(&lid.at);
             lid.lift = (lid.lift + if open { dt } else { -dt } * LID_SPEED).clamp(0.0, 1.0);
-            if !open {
-                lid.shown = false;
-            } else if lid.lift >= 1.0 && !lid.shown {
-                lid.shown = true;
-                *show = true;
-            }
             if lid.lift > 0.0 {
                 if block != Block::ChestOpen {
                     terrain.set_block(lid.at, Block::ChestOpen);
@@ -63,6 +54,14 @@ impl Session {
             }
             terrain.set_block(lid.at, Block::Chest.turned(lid.quarter));
             false
+        });
+        // What is inside shows once the lid is right up.
+        self.everyone(|s| {
+            let up = matches!(s.hold_open, Some(Hold::Chest(at)) if s.lids.iter().any(|l| l.at == at && l.lift >= 1.0));
+            if up && !s.hold_shown {
+                s.open_hold = true;
+            }
+            s.hold_shown = up;
         });
     }
 
@@ -93,19 +92,44 @@ impl Session {
             self.say("Not with bandits about".into());
             return;
         }
+        if self.guests.iter().any(|g| g.nap.is_some_and(|n| n.foot == foot)) {
+            self.say("Someone is asleep there".into());
+            return;
+        }
         self.nap = Some(Nap { foot, ahead: ahead(quarter), age: 0.0 });
     }
 
     /// Lets the night go by once the sleeper has settled.
     pub(super) fn doze_off(&mut self, dt: f32) {
-        self.doze = (self.doze - dt).max(0.0);
-        let Some(nap) = &mut self.nap else { return };
-        nap.age += dt;
-        if nap.age >= NAP_WATCH + NAP_FADE {
-            self.nap = None;
+        // The night goes by only when nobody is up.
+        let (mut up, mut settled) = (false, true);
+        self.everyone(|s| {
+            s.doze = (s.doze - dt).max(0.0);
+            if let Some(nap) = &mut s.nap {
+                nap.age += dt;
+                settled &= nap.age >= NAP_WATCH + NAP_FADE;
+            } else {
+                up |= s.settled && !(s.mode == Mode::Survival && s.vitals.dead());
+            }
+        });
+        if up {
+            self.everyone(|s| {
+                let Some(nap) = s.nap.as_mut().filter(|n| n.age >= NAP_WATCH) else { return };
+                nap.age = NAP_WATCH;
+                if s.keys.jump || s.keys.descend {
+                    s.nap = None;
+                } else if s.note.is_none() {
+                    s.say("Waiting for the others to go to bed. Jump to get up".into());
+                }
+            });
+        } else if settled && self.nap.is_some() | self.guests.iter().any(|g| g.nap.is_some()) {
             self.slept = true;
-            self.doze = DOZE;
-            self.say("You slept until morning".into());
+            self.everyone(|s| {
+                if s.nap.take().is_some() {
+                    s.doze = DOZE;
+                    s.say("You slept until morning".into());
+                }
+            });
         }
     }
 

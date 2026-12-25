@@ -100,6 +100,7 @@ pub fn all() -> Vec<(String, Describe)> {
         swim: 0.0,
         stroke: 0.0,
         gear: Gear { mask: true, tank: true, fins: true, suit: true },
+        shirt: 0,
     };
     list.push((
         "player/diving".to_string(),
@@ -109,12 +110,15 @@ pub fn all() -> Vec<(String, Describe)> {
             sea::gear(rig, &limbs, standing.gear);
         }),
     ));
-    list.push((
-        "player/body".to_string(),
-        Box::new(move |rig| {
-            body(rig, &standing);
-        }),
-    ));
+    for (shirt, (name, _)) in (0..).zip(SHIRTS) {
+        let figure = Figure { shirt, ..standing };
+        list.push((
+            name.to_string(),
+            Box::new(move |rig| {
+                body(rig, &figure);
+            }),
+        ));
+    }
     for role in Role::ALL {
         list.push((folk_name(role), Box::new(move |rig| person(rig, role, Mat4::IDENTITY, 0.0))));
     }
@@ -153,7 +157,7 @@ fn lying(foot: IVec3, ahead: Vec3) -> Mat4 {
 }
 
 /// The player asleep on the bed with its foot at `foot`.
-pub fn sleeper(out: &mut Vec<FxVertex>, foot: IVec3, ahead: Vec3, light: Vec3) {
+pub fn sleeper(out: &mut Vec<FxVertex>, foot: IVec3, ahead: Vec3, light: Vec3, shirt: u8) {
     let figure = Figure {
         position: Vec3::ZERO,
         yaw: 0.0,
@@ -168,6 +172,7 @@ pub fn sleeper(out: &mut Vec<FxVertex>, foot: IVec3, ahead: Vec3, light: Vec3) {
         swim: 0.0,
         stroke: 0.0,
         gear: Gear::default(),
+        shirt,
     };
     let first = out.len();
     player(out, &figure, light);
@@ -562,13 +567,24 @@ pub struct Figure {
     pub swim: f32,
     pub stroke: f32,
     pub gear: Gear,
+    /// Which of `SHIRTS` they wear.
+    pub shirt: u8,
 }
+
+/// The bodies players can have, told apart by their shirts.
+const SHIRTS: [(&str, [u8; 3]); 4] = [
+    ("player/body", [42, 118, 120]),
+    ("player/body_rust", [164, 70, 46]),
+    ("player/body_moss", [96, 128, 52]),
+    ("player/body_plum", [112, 70, 126]),
+];
 
 /// The whole player, for the third-person views.
 pub fn player(out: &mut Vec<FxVertex>, f: &Figure, light: Vec3) {
     let light = if f.hurt > 0.3 { light * Vec3::new(1.5, 0.5, 0.5) } else { light };
     let mut limbs = None;
-    model::draw(out, "player/body", light, |rig| limbs = Some(body(rig, f)));
+    let (name, _) = SHIRTS[usize::from(f.shirt) % SHIRTS.len()];
+    model::draw(out, name, light, |rig| limbs = Some(body(rig, f)));
     let Some(limbs) = limbs else { return };
     model::draw(out, "player/diving", light, |rig| sea::gear(rig, &limbs, f.gear));
     if let Some(block) = f.held {
@@ -578,7 +594,7 @@ pub fn player(out: &mut Vec<FxVertex>, f: &Figure, light: Vec3) {
 
 /// Places the parts of the body and returns where they are.
 fn body(rig: &mut Rig, f: &Figure) -> sea::Limbs {
-    const SHIRT: [u8; 3] = [42, 118, 120];
+    let shirt = SHIRTS[usize::from(f.shirt) % SHIRTS.len()].1;
     const CUFF: [u8; 3] = [232, 164, 64];
     const SKIN: [u8; 3] = [204, 150, 114];
     const HAIR: [u8; 3] = [74, 48, 36];
@@ -610,7 +626,7 @@ fn body(rig: &mut Rig, f: &Figure) -> sea::Limbs {
         } else if p.x > 0.1 && p.z.abs() < 0.035 {
             CUFF
         } else {
-            SHIRT
+            shirt
         }
     });
 
@@ -630,7 +646,7 @@ fn body(rig: &mut Rig, f: &Figure) -> sea::Limbs {
             * Mat4::from_rotation_z(angle);
         arms.push(shoulder);
         b.rig.joint(if right { "arm_right" } else { "arm_left" }, shoulder);
-        b.plain(shoulder, [0.0, -0.17, 0.0], [0.19, 0.42, 0.19], SHIRT);
+        b.plain(shoulder, [0.0, -0.17, 0.0], [0.19, 0.42, 0.19], shirt);
         b.plain(shoulder, [0.0, -0.38, 0.0], [0.205, 0.06, 0.205], CUFF);
         b.plain(shoulder, [0.0, -0.53, 0.0], [0.17, 0.26, 0.17], SKIN);
         if right {

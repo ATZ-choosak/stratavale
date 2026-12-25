@@ -15,7 +15,7 @@ impl App {
         self.save_settings();
     }
 
-    fn save_settings(&mut self) {
+    pub(super) fn save_settings(&mut self) {
         if let Err(e) = self.store.write_settings(&self.settings) {
             self.message = format!("Could not save settings: {e}");
         }
@@ -24,6 +24,10 @@ impl App {
     pub(super) fn back(&mut self) {
         match self.screen {
             Screen::Worlds => self.set_screen(Screen::Title),
+            Screen::Join => {
+                self.close_join();
+                self.set_screen(Screen::Title);
+            }
             Screen::Create => self.set_screen(Screen::Worlds),
             Screen::Settings => self.set_screen(self.settings_return),
             Screen::Controls => self.set_screen(Screen::Settings),
@@ -85,7 +89,19 @@ impl App {
                 let pages = self.worlds.len().div_ceil(WORLDS_PER_PAGE).max(1) as i32;
                 self.page = (self.page as i32 + step).rem_euclid(pages) as usize;
             }
+            Action::Focus(field @ (Field::Player | Field::Address)) => self.lan.focus = field,
             Action::Focus(field) => self.form.focus = field,
+            Action::JoinGame => self.open_join(),
+            Action::Join => {
+                let address = self.lan.typed.clone();
+                self.join(&address);
+            }
+            Action::JoinFound(i) => {
+                if let Some(address) = self.lan.found.get(i).map(|f| f.address.clone()) {
+                    self.join(&address);
+                }
+            }
+            Action::OpenToLan => self.open_to_lan(),
             Action::FormMode => {
                 self.form.mode = match self.form.mode {
                     Mode::Survival => Mode::Creative,
@@ -110,6 +126,11 @@ impl App {
             }
             Action::SaveAndQuit => self.leave_world(),
             Action::Respawn => {
+                // The host does it, and the screen goes once they have.
+                if let lan::Net::Guest(guest) = &mut self.net {
+                    guest.respawn();
+                    return;
+                }
                 self.session.respawn(self.session.waking(self.spawn));
                 self.placed = false;
                 self.set_screen(Screen::Playing);
@@ -155,7 +176,9 @@ impl App {
             Action::NextSeason => self.environment.skip_season(),
             Action::Invite => {
                 self.command(Deed::Invite);
-                self.session.look_over(&self.world);
+                if !self.is_guest() {
+                    self.session.look_over(&self.world);
+                }
             }
             Action::NextJob(index) => {
                 self.command(Deed::NextJob(index));
@@ -164,7 +187,14 @@ impl App {
     }
 
     /// Asks the game to do something on behalf of the player at this machine.
-    fn command(&mut self, action: Deed) -> bool {
+    pub(super) fn command(&mut self, action: Deed) -> bool {
+        // Flying is part of walking about, which guests do for themselves.
+        if let lan::Net::Guest(guest) = &mut self.net
+            && action != Deed::ToggleFlight
+        {
+            guest.ask(action);
+            return true;
+        }
         self.session.apply(Command { player: self.session.id, action })
     }
 
@@ -218,18 +248,32 @@ impl App {
             let existing = inventory.slots[..HOTBAR].iter().position(|s| s.is_some_and(|s| s.block == block));
             match existing {
                 Some(slot) => inventory.selected = slot,
-                None => inventory.slots[inventory.selected] = Some(Stack { block, count: 1 }),
+                None => {
+                    let slot = inventory.selected;
+                    self.command(Deed::FillSlot(slot, block));
+                }
             }
         }
     }
 
-    /// Keys on the "new world" screen are text entry.
+    /// Keys on the "new world" and "join" screens are text entry.
     pub(super) fn type_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
         if !event.state.is_pressed() {
             return;
         }
+        let joining = self.screen == Screen::Join;
         match event.physical_key {
             PhysicalKey::Code(KeyCode::Escape) => self.back(),
+            PhysicalKey::Code(KeyCode::Enter) if joining && !event.repeat => self.act(Action::Join, event_loop),
+            PhysicalKey::Code(KeyCode::Backspace) if joining => self.lan.backspace(),
+            PhysicalKey::Code(KeyCode::Tab) if joining => {
+                self.lan.focus = if self.lan.focus == Field::Player { Field::Address } else { Field::Player };
+            }
+            _ if joining => {
+                if let Some(text) = &event.text {
+                    self.lan.type_text(text);
+                }
+            }
             PhysicalKey::Code(KeyCode::Enter) if !event.repeat => self.act(Action::Create, event_loop),
             PhysicalKey::Code(KeyCode::Backspace) => self.form.backspace(),
             PhysicalKey::Code(KeyCode::Tab) => {
