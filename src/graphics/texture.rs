@@ -76,6 +76,29 @@ fn pebble(x: i32, y: i32) -> (f32, i32, bool) {
     (next - best.0, best.1, best.2)
 }
 
+/// Plates of bark: like `pebble`, but stretched up the trunk. How far a texel
+/// is from a crack, which plate it is on, and whether that is its left side.
+fn bark(x: i32, y: i32) -> (f32, i32, bool) {
+    const PLATES: [(i32, i32); 9] = [(1, 2), (2, 11), (5, 6), (7, 14), (8, 1), (10, 9), (12, 4), (13, 13), (15, 8)];
+    let size = TEXELS as i32;
+    let mut best = (f32::MAX, 0, false);
+    let mut next = f32::MAX;
+    // The cracks wander a little on their way up.
+    let x = x + (patchy(0, y, 4, 17) * 2.4) as i32 - 1;
+    for (i, (cx, cy)) in PLATES.into_iter().enumerate() {
+        let dx = (x - cx + size / 2).rem_euclid(size) - size / 2;
+        let dy = (y - cy + size / 2).rem_euclid(size) - size / 2;
+        let d = (dx as f32 * 1.9).hypot(dy as f32 * 0.6);
+        if d < best.0 {
+            next = best.0;
+            best = (d, i as i32, dx < 0);
+        } else if d < next {
+            next = d;
+        }
+    }
+    (next - best.0, best.1, best.2)
+}
+
 /// Where the lumps of ore sit, by their lower left corner.
 const NUGGETS: [(i32, i32); 5] = [(2, 10), (9, 12), (6, 6), (12, 4), (2, 1)];
 
@@ -175,31 +198,38 @@ fn tile(layer: u8, px: i32, py: i32) -> (f32, f32) {
                 (body, 0.0)
             }
         }
-        // Wind ripples and the odd dark or bright grain.
+        // Fine loose grain: soft mottling with no lines in it, a scatter of
+        // darker and paler specks, and the odd small pebble.
         MAT_SAND => {
-            let wave = wrapped(py + (patchy(px, 0, 8, 21) * 4.0) as i32) % 5;
-            let ripple = match wave {
-                0 => 0.93,
-                1 => 1.04,
-                _ => 1.0,
-            };
-            let speck = if fine > 0.93 {
-                1.06
-            } else if fine < 0.08 {
-                0.9
+            let body = 0.955 + 0.05 * patchy(px, py, 4, 21) + 0.04 * fine;
+            let pebble = |x: i32, y: i32| hash3(wrapped(x), wrapped(y), 31) > 0.975;
+            let grain = hash3(px, py, 29);
+            if pebble(px, py) {
+                (1.07, 0.35)
+            } else if pebble(px, py + 1) {
+                (body * 0.9, 0.3)
+            } else if grain > 0.9 {
+                (body * 1.07, 0.0)
+            } else if grain < 0.1 {
+                (body * 0.98, 0.34)
             } else {
-                0.98 + 0.04 * fine
-            };
-            (ripple * speck, 0.0)
+                (body, 0.0)
+            }
         }
-        // Ridges of bark between deep grooves that wander and break.
+        // Rough bark: long uneven plates with deep cracks winding between
+        // them, lit along one edge.
         MAT_BARK => {
-            let drift = (patchy(0, py, 8, 8) * 2.0) as i32;
-            let x = wrapped(px + drift);
-            let ridge = x % 4;
-            let cut = hash3(x / 4, py / 3, 23) > 0.82 && py % 3 == 0;
-            let f = if ridge == 0 || cut { 0.62 } else { [1.18, 1.0, 0.86][ridge as usize - 1] };
-            (f * (0.92 + 0.14 * hash3(px, py / 2, 8)), 0.0)
+            let (gap, plate, lit) = bark(px, py);
+            let rough = hash3(px, py / 2, 8);
+            if gap < 0.55 {
+                (0.56 + 0.1 * rough, 0.0)
+            } else {
+                let body = 0.9 + 0.22 * hash3(plate, 4, 23) + 0.2 * (rough - 0.5);
+                let edge = if gap < 1.3 { if lit { 1.2 } else { 0.82 } } else { 1.0 };
+                // Short splits across a plate.
+                let split = hash3(px / 3, py, 41) > 0.93;
+                (body * edge * if split { 0.78 } else { 1.0 }, 0.0)
+            }
         }
         MAT_SNOW => (0.96 + 0.04 * broad + if fine > 0.95 { 0.07 } else { 0.0 }, 0.0),
         // Rounded stones, lit from the upper left, with shadow between them.
@@ -288,6 +318,7 @@ fn accent(material: u8) -> [u8; 3] {
         MAT_CACTUS => [219, 209, 168],
         MAT_TURF => [168, 148, 87],
         MAT_RINGS => [94, 72, 54],
+        MAT_SAND => [176, 142, 98],
         _ => [0; 3],
     }
 }
