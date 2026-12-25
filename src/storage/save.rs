@@ -1,6 +1,7 @@
 //! Saved worlds on disk. Each world is a folder with `world.txt` (seed, mode,
 //! player) and `edits.bin` (every block that differs from the generated world).
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -8,9 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use glam::{IVec3, Vec3};
 
+use crate::game::mobs;
 use crate::game::sky::Weather;
-use crate::game::vehicles::{Craft, MAX_PARTS, Part, Vehicle};
-use crate::game::{CHEST_SLOTS, Chest, Mode, SLOTS, Stack};
+use crate::game::vehicles::{Craft, MAX_PARTS, Part, Vehicle, couple_all};
+use crate::game::{CHEST_SLOTS, Chest, Market, Mode, SLOTS, Stack};
 use crate::noise;
 use crate::storage::settings::Settings;
 use crate::world::block::Block;
@@ -42,7 +44,16 @@ pub struct WorldMeta {
     pub vehicles: Vec<Vehicle>,
     /// Storage chests with something in them, and where they stand.
     pub chests: Vec<(IVec3, Chest)>,
+    /// Couplings between blocks, made with the wrench.
+    pub links: Vec<(IVec3, IVec3)>,
     pub food: f32,
+    pub coins: u32,
+    /// The foot of the bed the player calls home.
+    pub home: Option<IVec3>,
+    /// Camps by cell, and what has been done about each.
+    pub camps: HashMap<(i32, i32), u8>,
+    /// What the villages remember.
+    pub market: Market,
     /// Days gone by.
     pub day: u32,
     /// Which terrain rules the world was made with.
@@ -77,7 +88,12 @@ impl WorldMeta {
             slots: Vec::new(),
             vehicles: Vec::new(),
             chests: Vec::new(),
+            links: Vec::new(),
             food: 20.0,
+            coins: 0,
+            camps: HashMap::new(),
+            home: None,
+            market: Market::default(),
             day: 0,
             terrain: TERRAIN,
             heat: 0,
@@ -106,6 +122,25 @@ impl WorldMeta {
         );
         text += &format!("food={}\nday={}\nterrain={}\n", self.food, self.day, self.terrain);
         text += &format!("water={}\n", self.water);
+        text += &format!("coins={}\n", self.coins);
+        let mut sold: Vec<_> = self.market.sold.iter().collect();
+        sold.sort();
+        for (((x, z), id), n) in sold {
+            text += &format!("sold={x},{z},{id},{n}\n");
+        }
+        if let Some(p) = self.home {
+            text += &format!("home={},{},{}\n", p.x, p.y, p.z);
+        }
+        let mut camps: Vec<_> = self.camps.iter().collect();
+        camps.sort();
+        for ((x, z), flags) in camps {
+            text += &format!("camp={x},{z},{flags}\n");
+        }
+        let mut done: Vec<_> = self.market.done.iter().collect();
+        done.sort();
+        for ((x, z), day, i) in done {
+            text += &format!("job={x},{z},{day},{i}\n");
+        }
         text += &format!("heat={}\ngoals={}\nearned={}\n", self.heat, self.goals, self.earned);
         if let Some(block) = self.pinned {
             text += &format!("pinned={}\n", block as u8);
@@ -122,6 +157,16 @@ impl WorldMeta {
             if v.fuel > 0.0 {
                 text += &format!("fuel={i},{}\n", v.fuel);
             }
+            if v.kind == Craft::Built {
+                text += &format!("wired={i},{}\n", v.free_steer as u8);
+                for (a, b) in &v.links {
+                    text += &format!("wire={i},{a},{b}\n");
+                }
+                for (seat, kind) in &v.riders {
+                    let kind = mobs::Kind::ALL.iter().position(|k| k == kind).unwrap_or(0);
+                    text += &format!("rider={i},{seat},{kind}\n");
+                }
+            }
             for part in &v.parts {
                 let (p, id) = (part.at, part.block as u8);
                 text += &format!("part={i},{},{},{},{id}\n", p.x, p.y, p.z);
@@ -129,6 +174,9 @@ impl WorldMeta {
             for (slot, stack) in v.cargo.iter().enumerate().filter_map(|(s, c)| c.map(|c| (s, c))) {
                 text += &format!("cargo={i},{slot},{},{}\n", stack.block as u8, stack.count);
             }
+        }
+        for (a, b) in &self.links {
+            text += &format!("link={},{},{},{},{},{}\n", a.x, a.y, a.z, b.x, b.y, b.z);
         }
         for (at, chest) in &self.chests {
             for (slot, stack) in chest.iter().enumerate().filter_map(|(s, c)| c.map(|c| (s, c))) {
@@ -144,6 +192,8 @@ impl WorldMeta {
         // A file that does not say is from before there was a choice.
         meta.terrain = 1;
         let (mut has_name, mut has_seed) = (false, false);
+        // Machines that say how they are coupled.
+        let mut wired = Vec::new();
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
             match key {
                 "name" => {
@@ -170,6 +220,31 @@ impl WorldMeta {
                 "terrain" => meta.terrain = value.parse().unwrap_or(1),
                 "heat" => meta.heat = value.parse().unwrap_or(0),
                 "water" => meta.water = value.parse().unwrap_or(0),
+                "coins" => meta.coins = value.parse().unwrap_or(0),
+                "sold" => {
+                    let parts: Vec<i64> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [x, z, id, n] = parts[..] {
+                        meta.market.sold.insert(((x as i32, z as i32), id as u8), n as u32);
+                    }
+                }
+                "home" => {
+                    let parts: Vec<i32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [x, y, z] = parts[..] {
+                        meta.home = Some(IVec3::new(x, y, z));
+                    }
+                }
+                "camp" => {
+                    let parts: Vec<i64> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [x, z, flags] = parts[..] {
+                        meta.camps.insert((x as i32, z as i32), flags as u8);
+                    }
+                }
+                "job" => {
+                    let parts: Vec<i64> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [x, z, day, i] = parts[..] {
+                        meta.market.done.insert(((x as i32, z as i32), day as u32, i as usize));
+                    }
+                }
                 "goals" => meta.goals = value.parse().unwrap_or(0),
                 "earned" => meta.earned = value.parse().unwrap_or(0),
                 "pinned" => meta.pinned = value.parse().ok().and_then(Block::from_u8),
@@ -221,6 +296,28 @@ impl WorldMeta {
                         vehicle.parts.push(Part { at: Vec3::new(x, y, z), block });
                     }
                 }
+                "wired" | "wire" | "rider" => {
+                    let parts: Vec<usize> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    let Some(vehicle) = parts.first().and_then(|&i| meta.vehicles.get_mut(i)) else { continue };
+                    match (key, &parts[1..]) {
+                        ("wired", &[free]) => {
+                            vehicle.free_steer = free > 0;
+                            wired.push(parts[0]);
+                        }
+                        ("wire", &[a, b]) => vehicle.links.push((a as u16, b as u16)),
+                        ("rider", &[seat, kind]) => {
+                            let kind = mobs::Kind::ALL.get(kind).copied();
+                            vehicle.riders.extend(kind.map(|k| (seat as u16, k)));
+                        }
+                        _ => {}
+                    }
+                }
+                "link" => {
+                    let p: Vec<i32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                    if let [ax, ay, az, bx, by, bz] = p[..] {
+                        meta.links.push((IVec3::new(ax, ay, az), IVec3::new(bx, by, bz)));
+                    }
+                }
                 "cargo" => {
                     let parts: Vec<u32> = value.split(',').filter_map(|v| v.parse().ok()).collect();
                     if let [vehicle, slot, id, count] = parts[..]
@@ -249,6 +346,11 @@ impl WorldMeta {
                     }
                 }
                 _ => {}
+            }
+        }
+        for (i, v) in meta.vehicles.iter_mut().enumerate() {
+            if v.kind == Craft::Built && !wired.contains(&i) {
+                couple_all(v);
             }
         }
         (has_name && has_seed).then_some(meta)
@@ -429,7 +531,15 @@ mod tests {
         let mut machine = Vehicle::new(Craft::Built, Vec3::new(9.0, 64.0, 2.5), 0.0);
         machine.parts = vec![Part { at: Vec3::new(0.0, 0.5, -0.5), block: Block::DriverSeat }];
         machine.fuel = 12.5;
+        machine.links = vec![(0, 0)];
+        machine.riders = vec![(0, mobs::Kind::ALL[1])];
+        meta.links = vec![(IVec3::ONE, IVec3::new(2, 3, 4))];
         meta.vehicles = vec![Vehicle::new(Craft::Boat, Vec3::ZERO, 0.0), cart, machine];
+        meta.coins = 77;
+        meta.camps.insert((3, -2), 5);
+        meta.home = Some(IVec3::new(1, 70, -8));
+        meta.market.sold.insert(((-2, 1), Block::Hide as u8), 9);
+        meta.market.done.insert(((-2, 1), 4, 2));
         let mut chest = [None; CHEST_SLOTS];
         chest[0] = Some(Stack { block: Block::Stone, count: 12 });
         chest[26] = Some(Stack { block: Block::Arrow, count: 3 });

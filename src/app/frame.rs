@@ -20,6 +20,9 @@ impl App {
         if std::mem::take(&mut self.session.open_hold) && self.screen == Screen::Playing {
             self.set_screen(Screen::Cargo);
         }
+        if std::mem::take(&mut self.session.open_trade) && self.screen == Screen::Playing {
+            self.set_screen(Screen::Trade);
+        }
         if std::mem::take(&mut self.session.open_station) && self.screen == Screen::Playing {
             self.open_crafting();
         }
@@ -49,6 +52,12 @@ impl App {
         self.session.air =
             Air { daylight, weather: self.environment.weather, rain: self.environment.rain, day: self.environment.day };
         self.session.update(self.input, self.buttons, dt, &mut self.world);
+        if std::mem::take(&mut self.session.slept) {
+            // Just after sunrise the next day.
+            self.environment.time = 0.03;
+            self.environment.day = self.environment.day.wrapping_add(1);
+            self.environment.settle();
+        }
         for (cell, block) in self.session.broken.drain(..) {
             self.debris.burst(cell, block);
         }
@@ -120,6 +129,13 @@ impl App {
         if self.screen == Screen::Playing && stepped.distance_squared(self.previous) < 1.0 {
             self.session.player.position = self.previous.lerp(stepped, self.owed / TICK);
         }
+        // Vehicles too, or they shudder under a smoothly moving rider.
+        let playing_now = self.screen == Screen::Playing;
+        let t = if playing_now { (self.owed / TICK).clamp(0.0, 1.0) } else { 1.0 };
+        let shown: Vec<_> = self.session.vehicles.iter().map(|v| v.between(t)).collect();
+        let true_vehicles = std::mem::replace(&mut self.session.vehicles, shown);
+        let true_yaw = self.session.player.yaw;
+        self.session.player.yaw -= self.session.ride_turn * (1.0 - t);
         let scene = scene::compose(scene::Inputs {
             world: &self.world,
             session: &self.session,
@@ -134,6 +150,8 @@ impl App {
             camera,
         });
         self.session.player.position = stepped;
+        self.session.vehicles = true_vehicles;
+        self.session.player.yaw = true_yaw;
 
         let Some(graphics) = &mut self.graphics else { return };
         let worlds: Vec<(String, Mode)> = self.worlds.iter().map(|(_, m)| mode_of(m)).collect();
@@ -187,6 +205,7 @@ impl App {
                 entities: &scene.entities,
                 hand: &scene.hand,
                 ui: &interface.vertices,
+                waves: self.session.ripples.active.then_some(&self.session.ripples),
             },
         );
         graphics.window.pre_present_notify();

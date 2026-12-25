@@ -1,18 +1,21 @@
 //! One player in one world: moving, breaking, placing and fighting.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::{IVec3, Vec3};
 
+use super::bandits::Bandits;
 use super::climate::{self, Air, Surroundings};
 use super::command::{Action, Command, PlayerId};
 use super::craft::{RECIPES, Stations};
 use super::cue::{Cue, Heard};
 use super::drops::Drops;
 use super::farm::{self, Farm};
+use super::folk::Folk;
 use super::mobs::{self, Mobs};
 use super::player::{Input, Player};
 use super::progress::{GameEvent, Progress};
+use super::ripples::Ripples;
 use super::season::Season;
 use super::sky::Weather;
 use super::terrain::raycast_until;
@@ -25,13 +28,19 @@ use crate::world::chunk::HEIGHT;
 use crate::world::fluid::Fluids;
 use crate::world::supported;
 
+mod comforts;
 mod crafting;
 mod farming;
 mod hands;
+mod raids;
 mod riding;
 mod storage;
+mod village;
 mod weapons;
+pub use comforts::{DOZE, Lid, NAP_FADE, NAP_WATCH, Nap};
+pub use raids::{BOUNTY, CLEARED, PAID, Raid};
 pub use storage::{CHEST_SLOTS, Chest, Hold};
+pub use village::{Market, Trading};
 
 pub use crafting::{Made, Making};
 pub use weapons::{Arrow, DRAW_SECONDS, RELOAD_SECONDS};
@@ -106,6 +115,35 @@ pub struct Session {
     pub broken: Vec<(IVec3, Block)>,
     pub mobs: Mobs,
     pub drops: Drops,
+    /// The people of the villages near by.
+    pub folk: Folk,
+    pub bandits: Bandits,
+    /// The foot of the bed the player calls home.
+    pub home: Option<IVec3>,
+    pub raid: Option<Raid>,
+    /// The last day whose dusk has been looked at for a raid.
+    raid_day: Option<u32>,
+    /// Set on falling asleep; the app turns the night into morning.
+    pub slept: bool,
+    /// Set while the player lies in bed.
+    pub nap: Option<Nap>,
+    /// Seconds left of the darkness of sleep.
+    pub doze: f32,
+    pub lids: Vec<Lid>,
+    /// Camps by cell, and what has been done about each.
+    pub camps: HashMap<(i32, i32), u8>,
+    pub coins: u32,
+    pub market: Market,
+    /// The day the market last turned over.
+    market_day: Option<u32>,
+    /// The stall or board open, and a wish to show it.
+    pub trading: Option<Trading>,
+    pub open_trade: bool,
+    /// The nearest other village and the way to it; empty if none is known.
+    pub compass: Option<String>,
+    compass_wait: f32,
+    /// The village being walked in.
+    visiting: Option<(i32, i32)>,
     pub vehicles: Vec<Vehicle>,
     /// The vehicle being ridden.
     pub riding: Option<usize>,
@@ -124,6 +162,16 @@ pub struct Session {
     pub reload: f32,
     /// What vehicles have done to the water since last drained.
     pub splashes: Vec<Splash>,
+    /// Waves on the water near by.
+    pub ripples: Ripples,
+    /// How far the ridden vehicle turned in the last step.
+    pub ride_turn: f32,
+    /// Couplings made with the wrench between blocks in the world.
+    pub links: Vec<(IVec3, IVec3)>,
+    /// The engine or seat the wrench has hold of.
+    pub wiring: Option<IVec3>,
+    /// The passenger seat sat in, when not driving.
+    pub passenger: Option<usize>,
     /// Time until the engine is heard again.
     chug_wait: f32,
     /// Musket shots since last drained, for the smoke.
@@ -182,6 +230,24 @@ impl Session {
             broken: Vec::new(),
             mobs: Mobs::default(),
             drops: Drops::default(),
+            folk: Folk::default(),
+            bandits: Bandits::default(),
+            camps: HashMap::new(),
+            home: None,
+            raid: None,
+            raid_day: None,
+            slept: false,
+            nap: None,
+            doze: 0.0,
+            lids: Vec::new(),
+            coins: 0,
+            market: Market::default(),
+            market_day: None,
+            trading: None,
+            open_trade: false,
+            compass: None,
+            compass_wait: 0.0,
+            visiting: None,
             vehicles: Vec::new(),
             riding: None,
             chests: HashMap::new(),
@@ -192,6 +258,11 @@ impl Session {
             recoil: 0.0,
             reload: 0.0,
             splashes: Vec::new(),
+            ripples: Ripples::default(),
+            ride_turn: 0.0,
+            links: Vec::new(),
+            wiring: None,
+            passenger: None,
             chug_wait: 0.0,
             smoke: Vec::new(),
             cues: Vec::new(),
@@ -247,6 +318,9 @@ impl Session {
             Action::ThrowSlot(slot) => self.throw_slot(slot),
             Action::ThrowHeld => self.throw_held(),
             Action::ToggleFlight => self.toggle_flight(),
+            Action::Buy(index) => return self.buy(index),
+            Action::Sell(slot) => return self.sell(slot),
+            Action::Deliver(index) => return self.deliver(index),
         }
         true
     }
@@ -267,6 +341,7 @@ impl Session {
 
     pub fn respawn(&mut self, spawn: Vec3) {
         self.riding = None;
+        self.bandits.calm();
         self.player.teleport(spawn);
         self.vitals = Vitals::default();
         self.mining = None;
@@ -307,6 +382,12 @@ impl Session {
         let health = self.vitals.health;
         let stride = self.stride;
         let mut input = input;
+        let mut buttons = buttons;
+        // The sleeper neither walks nor strikes.
+        if self.nap.is_some() {
+            input = Input::default();
+            buttons = Buttons::default();
+        }
         let survival = self.mode == Mode::Survival;
         // A fresh press of the crouch key steps off.
         if input.descend && !self.sneaking && self.riding.is_some() {
@@ -397,6 +478,11 @@ impl Session {
         } else {
             9.0
         };
+        self.live_villages(dt, terrain);
+        self.folk_doors(terrain);
+        self.swing_lids(dt, terrain);
+        self.doze_off(dt);
+        self.live_bandits(dt, terrain);
         let damage = self.mobs.update(dt, terrain, self.player.position, survival);
         if damage > 0.0 {
             self.vitals.hurt(damage);

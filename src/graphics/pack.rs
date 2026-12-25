@@ -18,7 +18,7 @@ pub const SIZE: usize = 16;
 pub type Picture = Vec<[u8; 4]>;
 
 /// The faces of cube blocks: file name, block and the y of the face's normal.
-const FACES: [(&str, Block, i32); 44] = [
+const FACES: [(&str, Block, i32); 75] = [
     ("bedrock", Block::Bedrock, 0),
     ("slate", Block::Slate, 0),
     ("stone", Block::Stone, 0),
@@ -63,6 +63,37 @@ const FACES: [(&str, Block, i32); 44] = [
     ("drive_wheel", Block::DriveWheel, 0),
     ("propeller", Block::Propeller, 0),
     ("driver_seat", Block::DriverSeat, 0),
+    ("job_board", Block::JobBoard, 0),
+    ("passenger_seat", Block::PassengerSeat, 0),
+    ("engine_copper", Block::EngineCopper, 0),
+    ("engine_iron", Block::EngineIron, 0),
+    ("pivot", Block::Pivot, 0),
+    ("lift_post", Block::LiftPost, 0),
+    ("door", Block::Door, 0),
+    ("bed", Block::Bed, 0),
+    ("brick_wall", Block::Brick, 0),
+    ("stone_brick", Block::StoneBrick, 0),
+    ("polished_slate", Block::PolishedSlate, 0),
+    ("clay_roof_tile", Block::ClayTile, 0),
+    ("blue_roof_tile", Block::SlateTile, 0),
+    ("thatch", Block::Thatch, 0),
+    ("white_plaster", Block::Plaster, 0),
+    ("timber_frame", Block::TimberFrame, 0),
+    ("cobblestone", Block::Cobble, 0),
+    ("concrete", Block::Concrete, 0),
+    ("corrugated_tin", Block::TinRoof, 0),
+    ("steel_plate", Block::SteelPlate, 0),
+    ("rusty_plate", Block::RustPlate, 0),
+    ("canvas", Block::Canvas, 0),
+    ("crate", Block::Crate, 0),
+    ("barrel", Block::Barrel, 0),
+    ("lantern", Block::Lantern, 0),
+    ("paving_slab", Block::Paving, 0),
+    ("solar_panel", Block::SolarPanel, 0),
+    ("pipe_block", Block::Pipes, 0),
+    ("dry_grass_top", Block::DryGrass, 1),
+    ("dry_grass_side", Block::DryGrass, 0),
+    ("red_sand", Block::RedSand, 0),
 ];
 
 /// Plants drawn as crossed cards, which use their item picture in the world.
@@ -74,6 +105,7 @@ pub fn layer(block: Block, face_y: i32) -> Option<u8> {
     if let Some(card) = CARDS.iter().position(|&b| b == block) {
         return Some((FACES.len() + card) as u8);
     }
+    let block = block.base();
     let (block, face_y) = match block {
         _ if block.soil().is_some() => {
             if face_y == 1 {
@@ -93,6 +125,7 @@ pub fn layer(block: Block, face_y: i32) -> Option<u8> {
             (block, face)
         }
         Block::Wood => (block, face_y.abs()),
+        Block::DryGrass => (block, (face_y == 1) as i32),
         Block::Bedrock => (block, (face_y == 1) as i32),
         _ => (block, 0),
     };
@@ -103,6 +136,7 @@ pub fn layer(block: Block, face_y: i32) -> Option<u8> {
             | Block::Furnace
             | Block::Wood
             | Block::Bedrock
+            | Block::DryGrass
             | Block::AssemblyBench
             | Block::Chest
     ) || block.soil().is_some()

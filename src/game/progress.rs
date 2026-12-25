@@ -26,6 +26,10 @@ pub enum GameEvent {
     WinterOver,
     /// An unhurt bear felled by one musket ball.
     CleanShot,
+    /// Walked into a village.
+    FoundVillage,
+    /// Beat the last bandit of a camp.
+    CampCleared,
 }
 
 pub struct Goal {
@@ -91,7 +95,7 @@ const fn achievement(name: &'static str, text: &'static str, met: fn(GameEvent) 
 }
 
 /// Numbered in saved worlds, so new ones go at the end.
-pub const ACHIEVEMENTS: [Achievement; 14] = [
+pub const ACHIEVEMENTS: [Achievement; 16] = [
     achievement("First night", "Live to see the morning", |e| e == GameEvent::Survived),
     achievement("A roof of my own", "Be under a roof at night", |e| e == GameEvent::Sheltered),
     achievement("Toolmaker", "Make your first tool", |e| matches!(e, GameEvent::Crafted(b) if b.tool().is_some())),
@@ -117,6 +121,8 @@ pub const ACHIEVEMENTS: [Achievement; 14] = [
     achievement("On the road", "Build your first cart or boat", |e| {
         matches!(e, GameEvent::Crafted(Block::Cart | Block::Boat))
     }),
+    achievement("Neighbours", "Find a colony", |e| e == GameEvent::FoundVillage),
+    achievement("Law of the land", "Clear a bandit camp", |e| e == GameEvent::CampCleared),
 ];
 
 /// Seconds a new achievement stays on screen.

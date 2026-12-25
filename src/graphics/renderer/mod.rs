@@ -1,6 +1,7 @@
 //! GPU pipelines, chunk buffers, frustum culling and drawing. Each frame:
 //! shadow map, sky and terrain, water, effects, hand, then the final image.
 
+use crate::game::ripples::{GRID, Ripples};
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
@@ -48,6 +49,7 @@ struct Globals {
     torch: [f32; 4],
     /// x = moon phase 0..1, y = season, 0 summer to 3 snow.
     moon: [f32; 4],
+    waves: [f32; 4],
 }
 
 /// Everything about the viewer needed to draw one frame.
@@ -82,6 +84,8 @@ pub struct Frame<'a> {
     /// The hand, in camera space.
     pub hand: &'a [FxVertex],
     pub ui: &'a [UiVertex],
+    /// Moving water near the player.
+    pub waves: Option<&'a Ripples>,
 }
 
 struct GpuMesh {
@@ -133,6 +137,7 @@ struct Pipelines {
     sky: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
     water: wgpu::RenderPipeline,
+    wave: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
     fx: wgpu::RenderPipeline,
     hand: wgpu::RenderPipeline,
@@ -155,6 +160,8 @@ pub struct Renderer {
     shadow_cache: Option<ShadowCache>,
     shadow_group: wgpu::BindGroup,
     post_uniform: wgpu::Buffer,
+    waves: wgpu::Texture,
+    wave_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
     layouts: Layouts,
     pipelines: Pipelines,
@@ -225,6 +232,7 @@ impl Renderer {
                 entry(0, Stage::FRAGMENT, sampled(FILTERED)),
                 entry(1, Stage::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 entry(2, Stage::FRAGMENT, sampled(wgpu::TextureSampleType::Depth)),
+                entry(3, Stage::VERTEX_FRAGMENT, sampled(wgpu::TextureSampleType::Float { filterable: false })),
             ]),
             post: layout(&[
                 entry(0, Stage::FRAGMENT, sampled(FILTERED)),
@@ -362,6 +370,17 @@ impl Renderer {
                     ..plain()
                 },
             ),
+            wave: build(
+                &device,
+                &shader,
+                Recipe {
+                    vs: "vs_wave",
+                    fs: Some("fs_wave"),
+                    layouts: &[&globals_layout, &shadow_layout, &layouts.water],
+                    depth: Some((false, Less)),
+                    ..plain()
+                },
+            ),
             line: build(
                 &device,
                 &shader,
@@ -419,7 +438,15 @@ impl Renderer {
                 },
             ),
         };
-        let targets = create_targets(&device, &layouts, &sampler, &post_uniform, width, height);
+        let waves = texture(
+            &device,
+            GRID as u32,
+            GRID as u32,
+            wgpu::TextureFormat::Rgba32Float,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        let wave_view = waves.create_view(&Default::default());
+        let targets = create_targets(&device, &layouts, &sampler, &post_uniform, &wave_view, width, height);
 
         Self {
             device,
@@ -435,6 +462,8 @@ impl Renderer {
             shadow_cache: None,
             shadow_group,
             post_uniform,
+            waves,
+            wave_view,
             sampler,
             layouts,
             pipelines,
@@ -446,7 +475,15 @@ impl Renderer {
 
     pub fn resize(&mut self, width: u32, height: u32) {
         self.size = (width, height);
-        self.targets = create_targets(&self.device, &self.layouts, &self.sampler, &self.post_uniform, width, height);
+        self.targets = create_targets(
+            &self.device,
+            &self.layouts,
+            &self.sampler,
+            &self.post_uniform,
+            &self.wave_view,
+            width,
+            height,
+        );
     }
 
     /// Resizes the shadow map when the setting changes.
@@ -537,6 +574,7 @@ impl Renderer {
             weather: [sky.snow_cover, sky.wind, radius, taps as f32],
             torch: view.torch.map_or([0.0; 4], |p| vec(p, 1.0)),
             moon: [sky.moon_phase, sky.season, 0.0, 0.0],
+            waves: frame.waves.map_or([0.0; 4], |w| [w.origin.x, w.origin.y, w.level, 1.0]),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         // The hand lives in camera space, so it needs only the lens.
@@ -552,10 +590,21 @@ impl Renderer {
         view_proj
     }
 
+    fn write_waves(&self, waves: &Ripples) {
+        let cells: Vec<[f32; 4]> = waves.cells().collect();
+        let size = wgpu::Extent3d { width: GRID as u32, height: GRID as u32, depth_or_array_layers: 1 };
+        let layout =
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(GRID as u32 * 16), rows_per_image: None };
+        self.queue.write_texture(self.waves.as_image_copy(), bytemuck::cast_slice(&cells), layout, size);
+    }
+
     /// Draws a frame into `target` and returns how many chunks were drawn.
     pub fn render(&mut self, target: &wgpu::TextureView, frame: &Frame) -> usize {
         let (light_view_proj, redraw_shadows) = self.shadow_view(frame.view.eye, frame.sky.light_direction);
         let view_proj = self.write_globals(frame, light_view_proj);
+        if let Some(waves) = frame.waves {
+            self.write_waves(waves);
+        }
         let visible = self.visible(view_proj, frame.view.eye);
 
         let buffer = |contents: &[u8]| {
@@ -669,6 +718,10 @@ impl Renderer {
             // Back to front.
             for mesh in visible.iter().rev().filter_map(|c| c.water.as_ref()) {
                 draw(&mut pass, mesh);
+            }
+            if frame.waves.is_some() {
+                pass.set_pipeline(&p.wave);
+                pass.draw(0..(GRID * GRID * 6) as u32, 0..1);
             }
             if let Some(buffer) = &outline {
                 pass.set_pipeline(&p.line);

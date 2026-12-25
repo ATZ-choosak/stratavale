@@ -25,6 +25,8 @@ struct Globals {
     torch: vec4<f32>,
     // x = moon phase: 0 new, 0.5 full
     moon: vec4<f32>,
+    // The square of moving water: xy = its corner, z = its level, w = on.
+    waves: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -39,6 +41,12 @@ struct Globals {
 @group(2) @binding(0) var scene_color: texture_2d<f32>;
 @group(2) @binding(1) var scene_sampler: sampler;
 @group(2) @binding(2) var scene_depth: texture_depth_2d;
+// r = height, g = foam, b = water here.
+@group(2) @binding(3) var waves: texture_2d<f32>;
+
+// These two match the simulation.
+const WAVE_GRID: i32 = 256;
+const WAVE_CELL: f32 = 0.25;
 
 const DEEP: vec3<f32> = vec3<f32>(0.004, 0.035, 0.085);
 
@@ -368,12 +376,76 @@ fn world_behind(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     return p.xyz / p.w;
 }
 
+fn wave_cell(c: vec2<i32>) -> vec4<f32> {
+    return textureLoad(waves, clamp(c, vec2<i32>(0), vec2<i32>(WAVE_GRID - 1)), 0);
+}
+
+// The simulation between cell centres.
+fn wave_at(p: vec2<f32>) -> vec2<f32> {
+    let q = (p - globals.waves.xy) / WAVE_CELL - 0.5;
+    let c = vec2<i32>(floor(q));
+    let f = fract(q);
+    let a = mix(wave_cell(c).rg, wave_cell(c + vec2<i32>(1, 0)).rg, f.x);
+    let b = mix(wave_cell(c + vec2<i32>(0, 1)).rg, wave_cell(c + vec2<i32>(1, 1)).rg, f.x);
+    return mix(a, b, f.y);
+}
+
+// A finely divided sheet that takes the simulation's shape. It needs no
+// vertex buffer: six corners for each cell, and dry cells fold to nothing.
+@vertex
+fn vs_wave(@builtin(vertex_index) index: u32) -> VertexOut {
+    var corners = array<vec2<i32>, 6>(
+        vec2<i32>(0, 0), vec2<i32>(0, 1), vec2<i32>(1, 1),
+        vec2<i32>(0, 0), vec2<i32>(1, 1), vec2<i32>(1, 0),
+    );
+    let number = i32(index / 6u);
+    let cell = vec2<i32>(number % WAVE_GRID, number / WAVE_GRID);
+    let corner = cell + corners[index % 6u];
+    let flat_at = globals.waves.xy + vec2<f32>(corner) * WAVE_CELL;
+    let height = wave_at(flat_at).x;
+    var out: VertexOut;
+    out.world = vec3<f32>(flat_at.x, globals.waves.z + height, flat_at.y);
+    out.clip = globals.view_proj * vec4<f32>(out.world, 1.0);
+    if wave_cell(cell).b < 0.5 {
+        out.clip = vec4<f32>(0.0);
+    }
+    out.sky_light = 1.0;
+    out.face = 2u;
+    out.glow = 0.0;
+    return out;
+}
+
 @fragment
 fn fs_water(input: VertexOut) -> @location(0) vec4<f32> {
     var normal = face_normal(input.face);
     if input.face == 2u {
+        // The moving sheet stands in for the flat water here.
+        if globals.waves.w > 0.5 && abs(input.world.y - globals.waves.z) < 0.2 {
+            let c = vec2<i32>(floor((input.world.xz - globals.waves.xy) / WAVE_CELL));
+            if all(c >= vec2<i32>(1)) && all(c < vec2<i32>(WAVE_GRID - 1)) && wave_cell(c).b > 0.5 {
+                discard;
+            }
+        }
         normal = wave_normal(input.world.xz);
     }
+    return water_color(input, normal, 0.0, 0.0);
+}
+
+@fragment
+fn fs_wave(input: VertexOut) -> @location(0) vec4<f32> {
+    let p = input.world.xz;
+    let e = WAVE_CELL;
+    let slope = vec2<f32>(
+        wave_at(p + vec2<f32>(e, 0.0)).x - wave_at(p - vec2<f32>(e, 0.0)).x,
+        wave_at(p + vec2<f32>(0.0, e)).x - wave_at(p - vec2<f32>(0.0, e)).x,
+    ) / (2.0 * e);
+    let fine = wave_normal(p);
+    let normal = normalize(vec3<f32>(fine.x / fine.y - slope.x * 1.5, 1.0, fine.z / fine.y - slope.y * 1.5));
+    let lifted = wave_at(p);
+    return water_color(input, normal, lifted.x, lifted.y);
+}
+
+fn water_color(input: VertexOut, normal: vec3<f32>, lift: f32, froth: f32) -> vec4<f32> {
     let to_eye = globals.camera.xyz - input.world;
     let eye_distance = length(to_eye);
     let view = to_eye / eye_distance;
@@ -419,6 +491,13 @@ fn fs_water(input: VertexOut) -> @location(0) vec4<f32> {
     // A thin line of foam where water meets land.
     let foam = (1.0 - smoothstep(0.05, 0.3, thickness)) * step(0.55, value_noise(input.world.xz * 5.0 + globals.camera.w));
     color = mix(color, globals.ambient.rgb * 1.6 * daylight, foam * 0.6);
+    // Light comes through the thin tops of waves, and the troughs stay dark.
+    color *= 1.0 + clamp(lift * 3.0, -0.35, 0.6);
+    // Broken water, torn into patches.
+    let torn = value_noise(input.world.xz * 6.0 + globals.camera.w * 0.7);
+    let white = smoothstep(0.15, 0.9, froth * (0.35 + torn)) + smoothstep(0.07, 0.16, lift) * step(0.5, torn);
+    let surf = (globals.ambient.rgb * 1.5 + globals.light_color.rgb * 0.35) * daylight;
+    color = mix(color, surf, clamp(white, 0.0, 1.0) * 0.8);
 
     return vec4<f32>(apply_fog(color, input.world), 1.0);
 }

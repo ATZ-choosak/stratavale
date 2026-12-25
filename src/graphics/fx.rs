@@ -10,11 +10,13 @@ use crate::graphics::texture;
 use crate::noise;
 use crate::world::block::{Block, Tool};
 
+mod couplings;
 mod items;
 mod vehicles;
 mod wake;
 mod weapons;
-pub use items::{asset_name, block_model, sources};
+pub use couplings::couplings;
+pub use items::{asset_name, block_model, chest_lid, sources};
 pub use vehicles::vehicle;
 pub use wake::Wake;
 
@@ -468,12 +470,47 @@ fn grip(out: &mut Vec<FxVertex>, arm: Mat4, light: Vec3, block: Block) {
 
 /// A block as it is held: with its own model if it has one.
 fn cube(out: &mut Vec<FxVertex>, at: Mat4, half: f32, light: Vec3, block: Block) {
-    if block.is_shaped() {
-        let size = Mat4::from_scale(Vec3::splat(half * 2.0)) * Mat4::from_translation(Vec3::new(-0.5, -0.45, -0.5));
-        model::draw_at(out, &block_model(block), at * size, light);
-    } else {
+    let Some(shape) = shape_of(block) else {
         textured_cube(out, at, half, light, block);
+        return;
+    };
+    let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
+    for &(part, offset) in &shape {
+        for &corner in part.faces.iter().flat_map(|f| &f.corners) {
+            low = low.min(corner + offset);
+            high = high.max(corner + offset);
+        }
     }
+    let longest = (high - low).max_element().max(1.0);
+    // Long things are let out a little, or they would be too small to make out.
+    let room = if longest > 1.2 { 1.35 } else { 1.0 };
+    let size = Mat4::from_scale(Vec3::splat(half * 2.0 * room / longest));
+    let place = at * size * Mat4::from_translation(-(low + high) / 2.0);
+    for (part, offset) in shape {
+        model::draw_part(out, part, place * Mat4::from_translation(offset), light);
+    }
+}
+
+/// The parts a block with a model of its own is made of when seen by itself,
+/// in the hand or as an icon, and where each goes. None for plain cubes.
+pub fn shape_of(block: Block) -> Option<Vec<(&'static model::Part, Vec3)>> {
+    if !block.is_shaped() && block != Block::Cactus {
+        return None;
+    }
+    let whole = model::model(&block_model(block.base()))?;
+    let placed = whole.parts.iter().filter_map(|part| {
+        // Two-cell things are laid out at full length.
+        let offset = match (block.base(), part.name.as_str()) {
+            (Block::Bed, "foot") => Vec3::new(-0.5, 0.0, 0.0),
+            (Block::Bed, "head") => Vec3::new(0.5, 0.0, 0.0),
+            (Block::Door, "top") => Vec3::Y,
+            // A cactus on its own has neither arm nor flower.
+            (Block::Cactus, "arm" | "flower") => return None,
+            _ => Vec3::ZERO,
+        };
+        Some((part, offset))
+    });
+    Some(placed.collect())
 }
 
 /// A tool or weapon with its grip at `at` and its handle rising along +y.

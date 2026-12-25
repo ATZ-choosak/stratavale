@@ -1,4 +1,5 @@
 use super::*;
+use crate::game::vehicles;
 use crate::game::{Cue, SLOTS, Stack, vitals::MAX_HEALTH};
 use std::collections::HashMap;
 
@@ -79,13 +80,13 @@ fn raycast_reports_the_face_that_was_hit() {
 }
 
 #[test]
-fn creative_breaks_instantly_and_drops_the_block() {
+fn creative_breaks_instantly_and_drops_nothing() {
     let (mut s, mut world) = standing(Mode::Creative);
     hold(&mut s, &mut world, ATTACK, 1.0 / 60.0);
     assert_eq!(world.block(UNDER), Block::Air);
     assert_eq!(s.broken, vec![(UNDER, Block::Stone)]);
     assert!(s.swing < 1.0, "the hand swings");
-    assert_eq!(s.drops.list.len(), 1);
+    assert!(s.drops.list.is_empty());
 }
 
 #[test]
@@ -316,7 +317,7 @@ fn thrown_items_burn_in_lava() {
 
 #[test]
 fn a_torch_needs_something_under_it() {
-    let (mut s, mut world) = standing(Mode::Creative);
+    let (mut s, mut world) = standing(Mode::Survival);
     s.player.pitch = -0.6;
     s.inventory.slots[0] = Some(Stack { block: Block::Torch, count: 1 });
     let spot = s.target(&world).expect("ground ahead").before;
@@ -521,7 +522,7 @@ fn a_chest_keeps_what_is_put_in_and_cannot_be_broken_until_empty() {
     assert_eq!(s.inventory.slots[0], None);
     assert_eq!(s.stack(SLOTS), Some(Stack { block: Block::Stone, count: 5 }));
     assert!(!s.remove(spot, &mut world), "full chests stay");
-    assert_eq!(world.block(spot), Block::Chest);
+    assert_eq!(world.block(spot).base(), Block::Chest);
 
     s.apply(Command { player, action: Action::MoveSlot(SLOTS, 3) });
     assert!(s.remove(spot, &mut world));
@@ -543,55 +544,85 @@ fn an_egg_hatches_the_animal_it_names() {
     hold(&mut s, &mut world, Buttons::default(), 0.1);
 }
 
-/// A plank deck of 3 by 3 with a seat, an engine and a screw or wheels.
-fn build(world: &mut Flat, lift: IVec3, wheels: bool) {
+/// A plank deck of 3 by 3 with a seat and an engine, and if asked two wheels
+/// on the sides, coupled to the engine, with a steering pivot.
+fn build(s: &mut Session, world: &mut Flat, lift: IVec3, wheels: bool) {
     world.set_block(lift, Block::BuildLift);
     for x in -1..=1 {
         for z in -1..=1 {
             world.set_block(lift + IVec3::new(x, 1, z), Block::Planks);
         }
     }
-    world.set_block(lift + IVec3::new(0, 2, 0), Block::DriverSeat);
-    world.set_block(lift + IVec3::new(-1, 2, 0), Block::Engine);
+    let (seat, engine) = (lift + IVec3::new(0, 2, 0), lift + IVec3::new(-1, 2, 0));
+    world.set_block(seat, Block::DriverSeat);
+    world.set_block(engine, Block::Engine);
     if wheels {
+        let pivot = lift + IVec3::new(1, 2, 0);
+        world.set_block(pivot, Block::Pivot);
+        s.links.push((seat, pivot));
         for z in [-2, 2] {
-            world.set_block(lift + IVec3::new(0, 1, z), Block::DriveWheel);
+            let wheel = lift + IVec3::new(0, 1, z);
+            world.set_block(wheel, Block::DriveWheel);
+            s.links.push((engine, wheel));
         }
+        let front = lift + IVec3::new(2, 2, 0);
+        world.set_block(front, Block::DriveWheel);
+        s.links.push((engine, front));
     }
 }
 
 #[test]
-fn a_machine_leaves_the_lift_drives_and_goes_back() {
+fn a_machine_drops_off_the_lift_drives_and_goes_back() {
     let (mut s, mut world) = standing(Mode::Survival);
     let lift = IVec3::new(4, 80, 0);
-    build(&mut world, lift, true);
-    s.player.yaw = 0.0;
+    build(&mut s, &mut world, lift, true);
+    // Up a block and down again, everything with it.
     assert!(s.use_lift(lift, &mut world));
+    assert_eq!(world.block(lift), Block::LiftPost);
+    assert_eq!(world.block(lift + IVec3::Y * 3), Block::DriverSeat);
+    assert!(s.links.iter().all(|&(a, _)| a.y == lift.y + 3), "couplings ride up too");
+    s.sneaking = true;
+    assert!(s.use_lift(lift + IVec3::Y, &mut world));
+    s.sneaking = false;
+    assert_eq!(world.block(lift + IVec3::Y * 2), Block::DriverSeat);
+
+    assert!(s.remove(lift, &mut world));
     assert_eq!(s.vehicles.len(), 1);
-    assert_eq!(s.vehicles[0].parts.len(), 13);
-    assert_eq!(world.block(lift + IVec3::Y), Block::Air);
-    // The lift is left behind and the machine can roll off it.
-    hold(&mut s, &mut world, Buttons::default(), 1.0);
-    let start = s.vehicles[0].position;
-    s.inventory.add(Block::CoalOre);
+    assert_eq!(world.block(lift + IVec3::Y * 2), Block::Air);
+    assert!(s.links.is_empty());
+    assert!(vehicles::steerable(&s.vehicles[0]));
+    hold(&mut s, &mut world, Buttons::default(), 3.0);
+    assert!(s.vehicles[0].position.y < 81.0, "it falls to the ground");
+
+    s.vehicles[0].fuel = 100.0;
     s.riding = Some(0);
-    let forward = Input { forward: true, ..Default::default() };
-    for _ in 0..120 {
-        s.update(forward, Buttons::default(), 1.0 / 60.0, &mut world);
+    let start = s.vehicles[0].position;
+    for _ in 0..150 {
+        s.update(Input { forward: true, ..Default::default() }, Buttons::default(), 1.0 / 60.0, &mut world);
     }
-    assert!(s.vehicles[0].position.x > start.x + 2.0, "{}", s.vehicles[0].position);
-    assert_eq!(s.inventory.count(Block::CoalOre), 0, "the engine burnt it");
-    assert!(s.vehicles[0].fuel > 0.0);
+    assert!(s.vehicles[0].position.distance(start) > 6.0);
 
     s.riding = None;
-    s.player.teleport(Vec3::new(0.5, 80.001, 0.5));
-    s.vehicles[0].position.x = lift.x as f32 + 3.3;
-    s.vehicles[0].yaw = 1.5;
-    assert!(s.use_lift(lift, &mut world));
+    let again = s.vehicles[0].position.floor().as_ivec3() + IVec3::new(0, 0, 6);
+    let again = again.with_y(79);
+    world.set_block(again, Block::BuildLift);
+    // The lift that was picked up again must not be in the hand.
+    s.inventory.slots = [None; SLOTS];
+    assert!(s.use_lift(again, &mut world));
     assert!(s.vehicles.is_empty());
-    assert_eq!(world.block(lift + IVec3::Y), Block::Planks);
-    let seats = world.0.values().filter(|&&b| b == Block::DriverSeat).count();
-    assert_eq!(seats, 1);
+    assert_eq!(s.links.len(), 4, "couplings come back with the blocks");
+}
+
+#[test]
+fn uncoupled_engines_and_wheels_do_not_drive() {
+    let (mut s, mut world) = standing(Mode::Creative);
+    let lift = IVec3::new(4, 80, 0);
+    build(&mut s, &mut world, lift, true);
+    s.links.clear();
+    assert!(s.remove(lift, &mut world));
+    let machine = &s.vehicles[0];
+    assert!(!vehicles::steerable(machine));
+    assert!(machine.top_speed(&world, false, false) < 2.0);
 }
 
 #[test]
@@ -600,7 +631,7 @@ fn a_machine_needs_a_seat() {
     let lift = IVec3::new(4, 80, 0);
     world.set_block(lift, Block::BuildLift);
     world.set_block(lift + IVec3::Y, Block::Planks);
-    assert!(s.use_lift(lift, &mut world));
+    assert!(s.remove(lift, &mut world));
     assert!(s.vehicles.is_empty());
     assert_eq!(world.block(lift + IVec3::Y), Block::Planks);
 }
@@ -660,4 +691,308 @@ fn hulls_float_and_engines_outrun_oars() {
     let (powered, churn) = run(1);
     assert!(rowed > 4.0 && wake, "{rowed}");
     assert!(powered > rowed + 3.0 && churn, "{powered} {rowed}");
+}
+
+fn a_village(s: &mut Session) -> crate::world::village::Village {
+    use crate::world::village::{Setting, Speciality, Village};
+    let village =
+        Village { cell: (0, 0), centre: IVec3::new(0, 79, 0), speciality: Speciality::Fishing, setting: Setting::Open };
+    s.air.day = 0;
+    village
+}
+
+#[test]
+fn a_stall_buys_and_sells_for_coins() {
+    use crate::game::folk::Role;
+    let (mut s, _) = standing(Mode::Survival);
+    let village = a_village(&mut s);
+    s.trading = Some(village::Trading { village, role: Some(Role::Engineer), bounty: None });
+    assert!(!s.buy(0), "no coins yet");
+    s.inventory.slots = [None; SLOTS];
+    s.inventory.slots[0] = Some(Stack { block: Block::Hide, count: 14 });
+    assert!(s.sell(0));
+    assert_eq!(s.inventory.count(Block::Hide), 4);
+    let earned = s.coins;
+    assert!(earned >= 50, "a shop that does not deal in hides pays less: {earned}");
+    let goods = crate::game::trade::stock(Role::Engineer, village.speciality);
+    let coal = goods.iter().position(|&(b, _)| b == Block::CoalOre).unwrap();
+    assert!(s.buy(coal));
+    assert_eq!(s.inventory.count(Block::CoalOre), 4);
+    assert!(s.coins < earned);
+    s.inventory.slots[2] = Some(Stack { block: Block::Stick, count: 3 });
+    assert!(!s.sell(2), "sticks are worth nothing");
+}
+
+#[test]
+fn a_job_is_paid_once() {
+    let (mut s, _) = standing(Mode::Survival);
+    let village = a_village(&mut s);
+    s.trading = Some(village::Trading { village, role: None, bounty: None });
+    let job = crate::game::trade::jobs(village.cell, 0)[0];
+    s.inventory.slots = [None; SLOTS];
+    assert!(!s.deliver(0));
+    for _ in 0..job.count * 2 {
+        s.inventory.add(job.block);
+    }
+    assert!(s.deliver(0));
+    assert!(!s.deliver(0));
+    assert_eq!(s.coins, job.reward);
+    assert_eq!(s.inventory.count(job.block), job.count);
+}
+
+#[test]
+fn villagers_move_in_and_go_home_at_night() {
+    let (mut s, mut world) = standing(Mode::Creative);
+    let village = a_village(&mut s);
+    for x in -20..=20 {
+        for z in -20..=20 {
+            world.set_block(IVec3::new(x, 79, z), Block::Stone);
+        }
+    }
+    struct Home<'a>(&'a Flat, crate::world::village::Village);
+    impl Terrain for Home<'_> {
+        fn block(&self, p: IVec3) -> Block {
+            self.0.block(p)
+        }
+        fn set_blocks(&mut self, _: &[(IVec3, Block)]) -> usize {
+            0
+        }
+        fn villages(&self, _: i32, _: i32, _: i32) -> Vec<crate::world::village::Village> {
+            vec![self.1]
+        }
+    }
+    let land = Home(&world, village);
+    let at = Vec3::new(0.5, 80.0, 0.5);
+    for _ in 0..600 {
+        s.folk.update(1.0 / 30.0, &land, at, 1.0);
+    }
+    assert_eq!(s.folk.list.len(), 12);
+    let day = s.folk.list[0].position;
+    for _ in 0..1800 {
+        s.folk.update(1.0 / 30.0, &land, at, 0.0);
+    }
+    assert!(s.folk.list[0].position.distance(day) > 4.0, "went home");
+}
+
+#[test]
+fn only_the_plank_of_a_shut_door_is_in_the_way() {
+    use crate::game::player::Player;
+    // Quarter 0 hangs on the low x side of its cell.
+    let door = Block::door(0, false, false);
+    let at = |x: f32| Player::collides(Vec3::new(x, 0.0, 0.5), &|p| if p == IVec3::ZERO { door } else { Block::Air });
+    assert!(at(0.3), "against the plank");
+    assert!(!at(0.8), "the rest of the cell is free");
+    let open = Block::door(0, true, false);
+    assert!(!Player::collides(Vec3::new(0.3, 0.0, 0.5), &|p| if p == IVec3::ZERO { open } else { Block::Air }));
+}
+
+#[test]
+fn villagers_open_a_door_before_going_through_and_shut_it_after() {
+    let (mut s, mut world) = standing(Mode::Creative);
+    let village = a_village(&mut s);
+    for x in -20..=20 {
+        for z in -20..=20 {
+            world.set_block(IVec3::new(x, 79, z), Block::Stone);
+        }
+    }
+    // Walls with a door across the way home of the first house.
+    let (hx, hz) = crate::world::village::HOUSES[0];
+    let door = IVec3::new(hx, 80, hz + 2);
+    for x in -3..=3 {
+        for y in 80..83 {
+            world.set_block(IVec3::new(hx + x, y, hz + 2), Block::Stone);
+        }
+    }
+    world.set_block(door, Block::door(3, false, false));
+    world.set_block(door + IVec3::Y, Block::door(3, false, true));
+    struct Home<'a>(&'a Flat, crate::world::village::Village);
+    impl Terrain for Home<'_> {
+        fn block(&self, p: IVec3) -> Block {
+            self.0.block(p)
+        }
+        fn set_blocks(&mut self, _: &[(IVec3, Block)]) -> usize {
+            0
+        }
+        fn villages(&self, _: i32, _: i32, _: i32) -> Vec<crate::world::village::Village> {
+            vec![self.1]
+        }
+    }
+    let at = Vec3::new(0.5, 80.0, 0.5);
+    let (mut opened, mut shut) = (false, false);
+    for tick in 0..2400 {
+        let daylight = if tick < 600 { 1.0 } else { 0.0 };
+        s.folk.update(1.0 / 30.0, &Home(&world, village), at, daylight);
+        for &(_, open) in &s.folk.doors {
+            opened |= open;
+            shut |= !open && opened;
+        }
+        s.folk_doors(&mut world);
+    }
+    assert!(opened && shut, "{opened} {shut}");
+}
+
+#[test]
+fn bandits_attack_and_a_cleared_camp_gives_up_its_chest_and_bounty() {
+    use crate::world::camp::Camp;
+    let (mut s, mut world) = standing(Mode::Survival);
+    let camp = Camp { cell: (0, 0), centre: IVec3::new(0, 79, 0) };
+    for x in -20..=20 {
+        for z in -20..=20 {
+            world.set_block(IVec3::new(x, 79, z), Block::Stone);
+        }
+    }
+    world.set_block(camp.loot(), Block::Chest);
+    struct Raid<'a>(&'a mut Flat, Camp);
+    impl Terrain for Raid<'_> {
+        fn block(&self, p: IVec3) -> Block {
+            self.0.block(p)
+        }
+        fn set_blocks(&mut self, edits: &[(IVec3, Block)]) -> usize {
+            self.0.set_blocks(edits)
+        }
+        fn camps(&self, _: i32, _: i32, _: i32) -> Vec<Camp> {
+            vec![self.1]
+        }
+    }
+    let land = Raid(&mut world, camp);
+    s.player.teleport(Vec3::new(0.5, 80.0, 0.5));
+    for _ in 0..300 {
+        s.live_bandits(1.0 / 30.0, &land);
+    }
+    assert_eq!(s.bandits.list.len(), 5);
+    assert!(s.vitals.health < Vitals::default().health, "nobody struck");
+    assert!(!s.unlock(camp.loot(), &land), "the chest is watched");
+    for i in 0..s.bandits.list.len() {
+        s.wound_bandit(i, 100.0);
+    }
+    assert!(s.camp_is(camp.cell, CLEARED));
+    assert!(s.unlock(camp.loot(), &land));
+    assert!(s.chests[&camp.loot()].iter().any(Option::is_some));
+    let coins = s.coins;
+    let village = a_village(&mut s);
+    let bounty = Some(village::Bounty { camp: camp.cell, way: String::new() });
+    s.trading = Some(village::Trading { village, role: None, bounty });
+    assert!(s.deliver(crate::game::trade::JOBS));
+    assert!(!s.deliver(crate::game::trade::JOBS), "paid once");
+    assert_eq!(s.coins, coins + BOUNTY);
+}
+
+fn floor(world: &mut Flat) {
+    for x in -40..=40 {
+        for z in -40..=40 {
+            world.set_block(IVec3::new(x, 79, z), Block::Stone);
+        }
+    }
+}
+
+#[test]
+fn a_chest_lid_swings_open_and_shut() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    let at = IVec3::new(2, 80, 0);
+    world.set_block(at, Block::Chest.turned(2));
+    s.hold_open = Some(Hold::Chest(at));
+    for _ in 0..30 {
+        s.swing_lids(1.0 / 30.0, &mut world);
+    }
+    assert_eq!(world.block(at), Block::ChestOpen);
+    assert_eq!(s.lids[0].lift, 1.0);
+    s.hold_open = None;
+    for _ in 0..30 {
+        s.swing_lids(1.0 / 30.0, &mut world);
+    }
+    assert_eq!(world.block(at), Block::Chest.turned(2));
+    assert!(s.lids.is_empty());
+}
+
+#[test]
+fn a_bed_marks_home_and_is_slept_in_only_after_dark() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    let foot = IVec3::new(2, 80, 0);
+    world.set_block(foot, Block::bunk(0, false));
+    world.set_block(foot + IVec3::X, Block::bunk(0, true));
+    s.air.daylight = 1.0;
+    s.lie_down(foot + IVec3::X, &world);
+    assert_eq!(s.home, Some(foot));
+    assert!(!s.slept, "too light");
+    s.air.daylight = 0.0;
+    s.lie_down(foot, &world);
+    assert!(s.nap.is_some() && !s.slept, "lies down first");
+    for _ in 0..150 {
+        s.doze_off(1.0 / 30.0);
+    }
+    assert!(s.slept && s.nap.is_none());
+    assert!(s.waking(Vec3::ZERO).distance(foot.as_vec3()) < 2.0);
+    assert!(s.remove(foot + IVec3::X, &mut world));
+    assert_eq!(world.block(foot), Block::Air);
+    assert_eq!(s.home, None);
+}
+
+#[test]
+fn raiders_rob_the_house_and_give_it_back_when_beaten() {
+    let (mut s, mut world) = standing(Mode::Survival);
+    floor(&mut world);
+    let home = IVec3::new(0, 80, 0);
+    let chest = IVec3::new(3, 80, 0);
+    let mut inside = [None; CHEST_SLOTS];
+    inside[0] = Some(Stack { block: Block::IronIngot, count: 5 });
+    s.chests.insert(chest, inside);
+    s.player.teleport(Vec3::new(0.5, 80.0, 30.5));
+    s.air.daylight = 0.0;
+    s.start_raid(None, home, &world);
+    assert!(s.raid.is_some());
+    for _ in 0..600 {
+        s.live_bandits(1.0 / 30.0, &world);
+        if s.chests[&chest][0].is_none() {
+            break;
+        }
+    }
+    assert!(s.chests[&chest][0].is_none(), "nothing was taken");
+    for i in 0..s.bandits.list.len() {
+        s.wound_bandit(i, 100.0);
+    }
+    assert!(s.raid.is_none());
+}
+
+#[test]
+fn idle_bandits_stroll_about_their_camp() {
+    use crate::world::camp::Camp;
+    let (mut s, mut world) = standing(Mode::Creative);
+    floor(&mut world);
+    let camp = Camp { cell: (0, 0), centre: IVec3::new(0, 79, 0) };
+    struct Land<'a>(&'a Flat, Camp);
+    impl Terrain for Land<'_> {
+        fn block(&self, p: IVec3) -> Block {
+            self.0.block(p)
+        }
+        fn set_blocks(&mut self, _: &[(IVec3, Block)]) -> usize {
+            0
+        }
+        fn camps(&self, _: i32, _: i32, _: i32) -> Vec<Camp> {
+            vec![self.1]
+        }
+    }
+    s.live_bandits(1.0 / 30.0, &Land(&world, camp));
+    let before: Vec<Vec3> = s.bandits.list.iter().map(|b| b.position).collect();
+    let mut walked = vec![0.0_f32; before.len()];
+    for _ in 0..600 {
+        s.live_bandits(1.0 / 30.0, &Land(&world, camp));
+        for (i, b) in s.bandits.list.iter().enumerate() {
+            walked[i] = walked[i].max(b.position.distance(before[i]));
+        }
+    }
+    assert!(walked.iter().filter(|&&d| d > 1.5).count() >= 3, "{walked:?}");
+}
+
+#[test]
+fn a_placed_part_faces_the_way_the_placer_looks() {
+    for quarter in 0..4_u8 {
+        let (mut s, mut world) = standing(Mode::Survival);
+        floor(&mut world);
+        s.player.yaw = f32::from(quarter) * std::f32::consts::FRAC_PI_2;
+        s.player.pitch = -0.6;
+        s.inventory.slots[0] = Some(Stack { block: Block::DriverSeat, count: 1 });
+        let spot = s.target(&world).expect("ground ahead").before;
+        hold(&mut s, &mut world, PLACE, 0.5);
+        assert_eq!(world.block(spot), Block::DriverSeat.turned(quarter));
+    }
 }

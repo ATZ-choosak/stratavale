@@ -1,0 +1,3 @@
+newmtl iron_engine
+Kd 1 1 1
+map_Kd iron_engine.png

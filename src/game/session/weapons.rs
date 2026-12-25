@@ -18,6 +18,7 @@ const ARROW_HEARD: f32 = 6.0;
 pub const RELOAD_SECONDS: f32 = 3.5;
 const GUN_RANGE: f32 = 56.0;
 
+#[derive(Clone, Debug)]
 pub struct Arrow {
     pub position: Vec3,
     pub velocity: Vec3,
@@ -102,7 +103,10 @@ impl Session {
         self.reload = RELOAD_SECONDS;
         let (eye, look) = (self.player.eye(), self.player.look_direction());
         let reach = wall(eye, look, GUN_RANGE, terrain).unwrap_or(GUN_RANGE);
-        if let Some((index, distance)) = self.mobs.raycast(eye, look, reach) {
+        let animal = self.mobs.raycast(eye, look, reach);
+        if let Some((index, distance)) = self.bandits.raycast(eye, look, animal.map_or(reach, |(_, d)| d)) {
+            self.wound_bandit(index, ball_harm(distance));
+        } else if let Some((index, distance)) = animal {
             let bear = self.mobs.list[index].kind == mobs::Kind::Bear;
             if self.mobs.shoot(index, self.player.position, ball_harm(distance)) && bear {
                 self.notice(GameEvent::CleanShot);
@@ -128,6 +132,12 @@ impl Session {
             let (along, length) = (step.normalize_or_zero(), step.length());
             let wall = wall(arrow.position, along, length, terrain).filter(|&d| d <= length);
             let mob = self.mobs.raycast(arrow.position, along, wall.unwrap_or(length));
+            let nearest = mob.map_or(wall.unwrap_or(length), |(_, d)| d);
+            if let Some((index, _)) = self.bandits.raycast(arrow.position, along, nearest) {
+                let harm = ARROW_HARM * (arrow.velocity.length() / ARROW_FAST).min(1.0);
+                self.wound_bandit(index, harm);
+                return false;
+            }
             if let Some((index, distance)) = mob {
                 let at = arrow.position + along * distance;
                 let harm = ARROW_HARM * (arrow.velocity.length() / ARROW_FAST).min(1.0);

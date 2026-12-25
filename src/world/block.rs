@@ -198,6 +198,91 @@ pub enum Block {
     DriveWheel,
     Propeller,
     DriverSeat,
+    // Added in 2.3: where a village posts its work.
+    JobBoard,
+    // Parts and tools for building machines on a lift.
+    PassengerSeat,
+    EngineCopper,
+    EngineIron,
+    Pivot,
+    LiftPost,
+    Wrench,
+    // The same parts turned to face south, west and north.
+    ChestS,
+    ChestW,
+    ChestN,
+    DriverSeatS,
+    DriverSeatW,
+    DriverSeatN,
+    DriveWheelS,
+    DriveWheelW,
+    DriveWheelN,
+    EngineS,
+    EngineW,
+    EngineN,
+    PropellerS,
+    PropellerW,
+    PropellerN,
+    PassengerSeatS,
+    PassengerSeatW,
+    PassengerSeatN,
+    EngineCopperS,
+    EngineCopperW,
+    EngineCopperN,
+    EngineIronS,
+    EngineIronW,
+    EngineIronN,
+    // A door: quarter turns, then open, then the upper half.
+    Door,
+    Door1,
+    Door2,
+    Door3,
+    Door4,
+    Door5,
+    Door6,
+    Door7,
+    Door8,
+    Door9,
+    Door10,
+    Door11,
+    Door12,
+    Door13,
+    Door14,
+    Door15,
+    // A bed: quarter turns, then the half with the pillow.
+    Bed,
+    Bed1,
+    Bed2,
+    Bed3,
+    Bed4,
+    Bed5,
+    Bed6,
+    Bed7,
+    /// A chest with its lid up. The lid is drawn by the game while it moves.
+    ChestOpen,
+    // Things to build with.
+    Brick,
+    StoneBrick,
+    PolishedSlate,
+    ClayTile,
+    SlateTile,
+    Thatch,
+    Plaster,
+    TimberFrame,
+    Cobble,
+    Concrete,
+    TinRoof,
+    SteelPlate,
+    RustPlate,
+    Canvas,
+    Crate,
+    Barrel,
+    Lantern,
+    Paving,
+    SolarPanel,
+    Pipes,
+    DryGrass,
+    RedSand,
 }
 
 pub use super::crops::{Crop, STAGES};
@@ -270,7 +355,7 @@ pub const GRASS_TOP: [u8; 3] = [108, 128, 72];
 
 impl Block {
     /// All blocks in numeric order, for reading saved games.
-    pub(super) const ALL: [Block; 178] = {
+    pub(super) const ALL: [Block; 256] = {
         use Block::*;
         [
             Air,
@@ -451,11 +536,89 @@ impl Block {
             DriveWheel,
             Propeller,
             DriverSeat,
+            JobBoard,
+            PassengerSeat,
+            EngineCopper,
+            EngineIron,
+            Pivot,
+            LiftPost,
+            Wrench,
+            ChestS,
+            ChestW,
+            ChestN,
+            DriverSeatS,
+            DriverSeatW,
+            DriverSeatN,
+            DriveWheelS,
+            DriveWheelW,
+            DriveWheelN,
+            EngineS,
+            EngineW,
+            EngineN,
+            PropellerS,
+            PropellerW,
+            PropellerN,
+            PassengerSeatS,
+            PassengerSeatW,
+            PassengerSeatN,
+            EngineCopperS,
+            EngineCopperW,
+            EngineCopperN,
+            EngineIronS,
+            EngineIronW,
+            EngineIronN,
+            Door,
+            Door1,
+            Door2,
+            Door3,
+            Door4,
+            Door5,
+            Door6,
+            Door7,
+            Door8,
+            Door9,
+            Door10,
+            Door11,
+            Door12,
+            Door13,
+            Door14,
+            Door15,
+            Bed,
+            Bed1,
+            Bed2,
+            Bed3,
+            Bed4,
+            Bed5,
+            Bed6,
+            Bed7,
+            ChestOpen,
+            Brick,
+            StoneBrick,
+            PolishedSlate,
+            ClayTile,
+            SlateTile,
+            Thatch,
+            Plaster,
+            TimberFrame,
+            Cobble,
+            Concrete,
+            TinRoof,
+            SteelPlate,
+            RustPlate,
+            Canvas,
+            Crate,
+            Barrel,
+            Lantern,
+            Paving,
+            SolarPanel,
+            Pipes,
+            DryGrass,
+            RedSand,
         ]
     };
 
     /// Every block a player can hold, in the order the inventory shows them.
-    pub const ITEMS: [Block; 99] = [
+    pub const ITEMS: [Block; 129] = [
         Block::Grass,
         Block::Dirt,
         Block::Stone,
@@ -555,7 +718,153 @@ impl Block {
         Block::DriveWheel,
         Block::Propeller,
         Block::DriverSeat,
+        Block::JobBoard,
+        Block::PassengerSeat,
+        Block::EngineCopper,
+        Block::EngineIron,
+        Block::Pivot,
+        Block::Wrench,
+        Block::Door,
+        Block::Brick,
+        Block::StoneBrick,
+        Block::PolishedSlate,
+        Block::ClayTile,
+        Block::SlateTile,
+        Block::Thatch,
+        Block::Plaster,
+        Block::TimberFrame,
+        Block::Cobble,
+        Block::Concrete,
+        Block::TinRoof,
+        Block::SteelPlate,
+        Block::RustPlate,
+        Block::Canvas,
+        Block::Crate,
+        Block::Barrel,
+        Block::Lantern,
+        Block::Paving,
+        Block::SolarPanel,
+        Block::Pipes,
+        Block::DryGrass,
+        Block::RedSand,
+        Block::Bed,
     ];
+
+    /// The parts that face one of four ways, by their first facing.
+    const TURNING: [Block; 8] = [
+        Block::Chest,
+        Block::DriverSeat,
+        Block::DriveWheel,
+        Block::Engine,
+        Block::Propeller,
+        Block::PassengerSeat,
+        Block::EngineCopper,
+        Block::EngineIron,
+    ];
+
+    /// The block this is a turned or opened form of; itself for the rest.
+    pub fn base(self) -> Block {
+        let n = self as usize;
+        let turned = Block::ChestS as usize;
+        if (turned..turned + Self::TURNING.len() * 3).contains(&n) {
+            Self::TURNING[(n - turned) / 3]
+        } else if self.door_state().is_some() {
+            Block::Door
+        } else if self.bed_state().is_some() {
+            Block::Bed
+        } else if self == Block::ChestOpen {
+            Block::Chest
+        } else {
+            self
+        }
+    }
+
+    /// Which way the front looks, in quarter turns from +x toward +z.
+    pub fn quarter(self) -> u8 {
+        let n = self as usize;
+        let turned = Block::ChestS as usize;
+        if (turned..turned + Self::TURNING.len() * 3).contains(&n) {
+            ((n - turned) % 3) as u8 + 1
+        } else {
+            self.door_state().map(|(q, ..)| q).or(self.bed_state().map(|(q, _)| q)).unwrap_or(0)
+        }
+    }
+
+    /// Whether it can be set down facing different ways.
+    pub fn is_directional(self) -> bool {
+        Self::TURNING.contains(&self.base()) || matches!(self.base(), Block::Door | Block::Bed)
+    }
+
+    /// This part with its front turned to `quarter`; others are unchanged.
+    pub fn turned(self, quarter: u8) -> Block {
+        let quarter = quarter % 4;
+        if let Some((_, open, top)) = self.door_state() {
+            return Block::door(quarter, open, top);
+        }
+        if let Some((_, head)) = self.bed_state() {
+            return Block::bunk(quarter, head);
+        }
+        let base = self.base();
+        match Self::TURNING.iter().position(|&b| b == base) {
+            Some(i) if quarter > 0 => Self::ALL[Block::ChestS as usize + i * 3 + quarter as usize - 1],
+            _ => base,
+        }
+    }
+
+    /// The plank of a shut door within its cell, as its low and high corners.
+    /// It stands against the side its front looks away from.
+    pub fn door_panel(self) -> Option<([f32; 3], [f32; 3])> {
+        const THICK: f32 = 0.17;
+        let (quarter, open, _) = self.door_state()?;
+        if open {
+            return None;
+        }
+        Some(match quarter {
+            0 => ([0.0, 0.0, 0.0], [THICK, 1.0, 1.0]),
+            1 => ([0.0, 0.0, 0.0], [1.0, 1.0, THICK]),
+            2 => ([1.0 - THICK, 0.0, 0.0], [1.0, 1.0, 1.0]),
+            _ => ([0.0, 0.0, 1.0 - THICK], [1.0, 1.0, 1.0]),
+        })
+    }
+
+    /// Facing, and whether it is the half with the pillow, for a bed.
+    pub fn bed_state(self) -> Option<(u8, bool)> {
+        let n = (self as usize).checked_sub(Block::Bed as usize)?;
+        (n < 8).then_some(((n % 4) as u8, n >= 4))
+    }
+
+    pub fn bunk(quarter: u8, head: bool) -> Block {
+        Self::ALL[Block::Bed as usize + (quarter % 4) as usize + 4 * head as usize]
+    }
+
+    /// What is in the way within the cell, as its low and high corners, for a
+    /// block that does not fill it: a shut door or a bed.
+    pub fn partial_box(self) -> Option<([f32; 3], [f32; 3])> {
+        if self.bed_state().is_some() {
+            return Some(([0.0; 3], [1.0, 0.5625, 1.0]));
+        }
+        self.door_panel()
+    }
+
+    /// Facing, whether open and whether the upper half, for a door.
+    pub fn door_state(self) -> Option<(u8, bool, bool)> {
+        let n = (self as usize).checked_sub(Block::Door as usize)?;
+        (n < 16).then_some(((n % 4) as u8, n / 4 % 2 == 1, n / 8 == 1))
+    }
+
+    pub fn door(quarter: u8, open: bool, top: bool) -> Block {
+        Self::ALL[Block::Door as usize + (quarter % 4) as usize + 4 * open as usize + 8 * top as usize]
+    }
+
+    /// An engine's strength: 1 as built, more once upgraded.
+    pub fn engine_power(self) -> Option<f32> {
+        match self.base() {
+            Block::Engine => Some(1.0),
+            Block::EngineCopper => Some(1.7),
+            Block::EngineIron => Some(2.6),
+            _ => None,
+        }
+    }
 
     pub fn from_u8(value: u8) -> Option<Block> {
         Self::ALL.get(value as usize).copied()
@@ -597,7 +906,8 @@ impl Block {
 
     /// Blocks the player collides with.
     pub fn is_solid(self) -> bool {
-        self != Block::Air && self.fluid().is_none() && !self.is_flat()
+        let open_door = self.door_state().is_some_and(|(_, open, _)| open);
+        self != Block::Air && self.fluid().is_none() && !self.is_flat() && !open_door
     }
 
     /// Grass tufts and flowers: walked through, drawn as crossed cards.
@@ -659,6 +969,7 @@ impl Block {
                     | Block::Cart
                     | Block::Boat
                     | Block::Motorboat
+                    | Block::Wrench
             )
             || self.is_egg()
     }
@@ -673,12 +984,22 @@ impl Block {
 
     /// A piece that makes a built vehicle move, or the lift it is built on.
     pub fn is_part(self) -> bool {
-        matches!(self, Block::BuildLift | Block::Engine | Block::DriveWheel | Block::Propeller | Block::DriverSeat)
+        self.engine_power().is_some()
+            || matches!(
+                self.base(),
+                Block::BuildLift
+                    | Block::LiftPost
+                    | Block::DriveWheel
+                    | Block::Propeller
+                    | Block::DriverSeat
+                    | Block::PassengerSeat
+                    | Block::Pivot
+            )
     }
 
     /// Placed as a model of its own, not as a cube.
     pub fn is_shaped(self) -> bool {
-        self == Block::Chest || self.is_part()
+        matches!(self.base(), Block::Chest | Block::Door | Block::Bed) || self.is_part()
     }
 
     /// A cut of meat or fish.
@@ -745,6 +1066,8 @@ impl Block {
     pub fn required_pick(self) -> u8 {
         match self {
             Block::Stone | Block::Slate | Block::Sandstone | Block::CoalOre | Block::Furnace | Block::Anvil => 1,
+            Block::Brick | Block::StoneBrick | Block::PolishedSlate | Block::Cobble | Block::Concrete => 1,
+            Block::SteelPlate | Block::RustPlate | Block::Paving => 1,
             Block::CopperOre => 2,
             Block::IronOre | Block::NiterOre => 3,
             Block::Lumen => 4,
@@ -754,8 +1077,19 @@ impl Block {
 
     /// How many times faster than a bare hand `held` breaks this block.
     pub fn speed_with(self, held: Option<Block>) -> f32 {
-        let wooden =
-            matches!(self, Block::Wood | Block::Planks | Block::Workbench | Block::AssemblyBench | Block::Chest);
+        let wooden = matches!(
+            self.base(),
+            Block::Wood
+                | Block::Planks
+                | Block::Workbench
+                | Block::AssemblyBench
+                | Block::Chest
+                | Block::Door
+                | Block::Bed
+                | Block::Crate
+                | Block::Barrel
+                | Block::TimberFrame
+        );
         match held.and_then(Block::tool) {
             Some((Tool::Pick, tier)) if self.required_pick() > 0 => 1.0 + tier as f32 * 1.2,
             Some((Tool::Axe, tier)) if wooden => 1.0 + tier as f32 * 1.2,
@@ -783,16 +1117,16 @@ impl Block {
 
     /// Whether the crosshair can pick this block out.
     pub fn is_targetable(self) -> bool {
-        self.is_solid() || self.needs_support()
+        self.is_solid() || self.needs_support() || self.door_state().is_some()
     }
 
     pub fn supports_plants(self) -> bool {
-        matches!(self, Block::Grass | Block::Dirt)
+        matches!(self, Block::Grass | Block::DryGrass | Block::Dirt)
     }
 
     /// Blocks that fully hide the faces behind them and stop light.
     pub fn is_opaque(self) -> bool {
-        !matches!(self, Block::Glass | Block::Cactus | Block::Chest)
+        !matches!(self.base(), Block::Glass | Block::Cactus | Block::Chest | Block::Door | Block::Bed)
             && !self.is_part()
             && self.is_solid()
             && !self.is_leaves()
@@ -806,6 +1140,7 @@ impl Block {
     pub fn emission(self) -> u8 {
         match self {
             Block::Lumen => 11,
+            Block::Lantern => 14,
             Block::Torch => 14,
             _ if self.is_lava() => 14,
             _ => 0,
@@ -813,7 +1148,37 @@ impl Block {
     }
 
     pub fn name(self) -> &'static str {
-        match self {
+        match self.base() {
+            Block::PassengerSeat => "Passenger seat",
+            Block::EngineCopper => "Copper engine",
+            Block::EngineIron => "Iron engine",
+            Block::Pivot => "Steering pivot",
+            Block::LiftPost => "Lift post",
+            Block::Wrench => "Wrench",
+            Block::Door => "Door",
+            Block::Bed => "Bed",
+            Block::Brick => "Brick wall",
+            Block::StoneBrick => "Stone brick",
+            Block::PolishedSlate => "Polished slate",
+            Block::ClayTile => "Clay roof tile",
+            Block::SlateTile => "Blue roof tile",
+            Block::Thatch => "Thatch",
+            Block::Plaster => "White plaster",
+            Block::TimberFrame => "Timber frame",
+            Block::Cobble => "Cobblestone",
+            Block::Concrete => "Concrete",
+            Block::TinRoof => "Corrugated tin",
+            Block::SteelPlate => "Steel plate",
+            Block::RustPlate => "Rusty plate",
+            Block::Canvas => "Canvas",
+            Block::Crate => "Crate",
+            Block::Barrel => "Barrel",
+            Block::Lantern => "Lantern",
+            Block::Paving => "Paving slab",
+            Block::SolarPanel => "Solar panel",
+            Block::Pipes => "Pipe block",
+            Block::DryGrass => "Dry grass",
+            Block::RedSand => "Red sand",
             Block::Air => "Air",
             Block::Bedrock => "Bedrock",
             Block::Slate => "Slate",
@@ -864,6 +1229,7 @@ impl Block {
             Block::DriveWheel => "Drive wheel",
             Block::Propeller => "Propeller",
             Block::DriverSeat => "Driver seat",
+            Block::JobBoard => "Job board",
             Block::Gunpowder => "Gunpowder",
             Block::Arrow => "Arrow",
             Block::Bullet => "Musket ball",
@@ -904,15 +1270,29 @@ impl Block {
 
     /// Seconds to break by hand in survival, or None if unbreakable.
     pub fn hardness(self) -> Option<f32> {
-        match self {
+        match self.base() {
+            Block::Door | Block::Bed | Block::Crate | Block::Barrel | Block::TimberFrame => Some(1.3),
+            Block::Thatch | Block::Canvas | Block::Lantern => Some(0.6),
             Block::Air | Block::Bedrock => None,
             _ if self.is_liquid() => None,
             _ if self.needs_support() => Some(0.05),
             Block::Leaves | Block::AmberLeaves | Block::PineLeaves => Some(0.3),
-            Block::Dirt | Block::Grass | Block::Sand | Block::Snow | Block::Gravel | Block::Cactus => Some(0.6),
+            Block::Dirt
+            | Block::Grass
+            | Block::DryGrass
+            | Block::Sand
+            | Block::RedSand
+            | Block::Snow
+            | Block::Gravel
+            | Block::Cactus => Some(0.6),
             _ if self.soil().is_some() => Some(0.6),
             Block::Glass => Some(0.4),
-            Block::Wood | Block::Sandstone | Block::Planks | Block::Workbench | Block::AssemblyBench => Some(1.3),
+            Block::JobBoard
+            | Block::Wood
+            | Block::Sandstone
+            | Block::Planks
+            | Block::Workbench
+            | Block::AssemblyBench => Some(1.3),
             Block::Chest => Some(1.3),
             _ if self.is_part() => Some(1.0),
             Block::Stone => Some(1.8),
@@ -924,7 +1304,38 @@ impl Block {
     /// Color and shader material for one face. `face_y` is the y part of the normal.
     pub fn appearance(self, face_y: i32) -> ([u8; 3], u8) {
         let dirt = [112, 86, 62];
-        match self {
+        match self.base() {
+            Block::PassengerSeat => ([62, 108, 140], MAT_PLAIN),
+            Block::EngineCopper => ([196, 122, 82], MAT_PLAIN),
+            Block::EngineIron => ([188, 196, 210], MAT_PLAIN),
+            Block::Pivot => ([92, 140, 108], MAT_PLAIN),
+            Block::LiftPost => ([214, 168, 52], MAT_PLAIN),
+            Block::Wrench => ([170, 178, 192], MAT_PLAIN),
+            Block::Door => ([150, 106, 66], MAT_PLANKS),
+            Block::Bed => ([170, 62, 54], MAT_PLANKS),
+            Block::Brick => ([164, 86, 70], MAT_PLAIN),
+            Block::StoneBrick => ([136, 132, 126], MAT_PLAIN),
+            Block::PolishedSlate => ([96, 100, 112], MAT_PLAIN),
+            Block::ClayTile => ([186, 96, 62], MAT_PLAIN),
+            Block::SlateTile => ([82, 104, 134], MAT_PLAIN),
+            Block::Thatch => ([190, 160, 88], MAT_PLAIN),
+            Block::Plaster => ([220, 214, 198], MAT_PLAIN),
+            Block::TimberFrame => ([206, 196, 172], MAT_PLAIN),
+            Block::Cobble => ([122, 118, 112], MAT_PLAIN),
+            Block::Concrete => ([158, 158, 154], MAT_PLAIN),
+            Block::TinRoof => ([140, 152, 162], MAT_PLAIN),
+            Block::SteelPlate => ([112, 122, 134], MAT_PLAIN),
+            Block::RustPlate => ([150, 92, 62], MAT_PLAIN),
+            Block::Canvas => ([208, 190, 150], MAT_PLAIN),
+            Block::Crate => ([176, 134, 82], MAT_PLAIN),
+            Block::Barrel => ([134, 92, 58], MAT_PLAIN),
+            Block::Lantern => ([252, 206, 112], MAT_PLAIN),
+            Block::Paving => ([170, 160, 144], MAT_PLAIN),
+            Block::SolarPanel => ([46, 66, 118], MAT_PLAIN),
+            Block::Pipes => ([176, 118, 78], MAT_PLAIN),
+            Block::DryGrass if face_y == 1 => ([172, 150, 84], MAT_TURF),
+            Block::DryGrass => (dirt, MAT_DIRT),
+            Block::RedSand => ([190, 108, 66], MAT_SAND),
             Block::Air => ([0, 0, 0], MAT_PLAIN),
             Block::Bedrock => ([48, 46, 48], MAT_SLATE),
             Block::Slate => ([80, 82, 86], MAT_SLATE),
@@ -976,6 +1387,7 @@ impl Block {
             Block::DriveWheel => ([58, 54, 54], MAT_PLAIN),
             Block::Propeller => ([196, 150, 80], MAT_PLAIN),
             Block::DriverSeat => ([160, 62, 54], MAT_PLAIN),
+            Block::JobBoard => ([140, 100, 62], MAT_PLANKS),
             Block::Gunpowder => ([78, 74, 80], MAT_PLAIN),
             Block::Arrow => ([162, 122, 78], MAT_PLAIN),
             Block::Bullet => ([148, 150, 162], MAT_PLAIN),
@@ -1039,6 +1451,12 @@ mod tests {
                 assert_eq!(Block::of_fluid(fluid, level), block);
             }
         }
-        assert_eq!(Block::from_u8(200), None);
+        assert_eq!(Block::from_u8(255), Some(Block::RedSand));
+        for &block in &Block::ALL {
+            assert_eq!(block.base().turned(block.quarter()).base(), block.base(), "{block:?}");
+        }
+        assert_eq!(Block::EngineIron.turned(3).base(), Block::EngineIron);
+        assert_eq!(Block::EngineIron.turned(3).quarter(), 3);
+        assert_eq!(Block::door(2, true, true).door_state(), Some((2, true, true)));
     }
 }

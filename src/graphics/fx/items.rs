@@ -251,7 +251,6 @@ fn chest(rig: &mut Rig) {
     const STUD: [u8; 3] = [168, 172, 184];
     const BRASS: [u8; 3] = [216, 176, 82];
     let at = Mat4::from_translation(Vec3::new(0.5, 0.0, 0.5));
-    rig.joint("body", at);
     // Boards with dark seams between them; the lid's run a shade lighter.
     let boards = |middle: f32, lift: u8| {
         move |p: Vec3| {
@@ -260,25 +259,94 @@ fn chest(rig: &mut Rig) {
             color.map(|c| c.saturating_add(lift))
         }
     };
-    for (middle, half, lift) in [(0.29, Vec3::new(0.43, 0.29, 0.43), 0), (0.74, Vec3::new(0.44, 0.13, 0.44), 12)] {
-        rig.cuboid(at * Mat4::from_translation(Vec3::Y * middle), half, boards(middle, lift));
-    }
-    rig.boxed(at, [0.0, 0.595, 0.0], [0.41, 0.015, 0.41], [44, 30, 20]);
+    rig.joint("body", at);
+    rig.cuboid(at * Mat4::from_translation(Vec3::Y * 0.29), Vec3::new(0.43, 0.29, 0.43), boards(0.29, 0));
+    // The dark inside, seen when the lid is up.
+    rig.boxed(at, [0.0, 0.582, 0.0], [0.36, 0.004, 0.36], [44, 30, 20]);
     for x in [-0.42, 0.42] {
         for z in [-0.42, 0.42] {
             rig.boxed(at, [x, 0.29, z], [0.035, 0.292, 0.035], POST);
+        }
+    }
+    rig.joint("lid", at);
+    rig.cuboid(at * Mat4::from_translation(Vec3::Y * 0.74), Vec3::new(0.44, 0.13, 0.44), boards(0.74, 12));
+    for x in [-0.42, 0.42] {
+        for z in [-0.42, 0.42] {
             rig.boxed(at, [x, 0.74, z], [0.04, 0.133, 0.04], IRON);
         }
     }
     // Two iron straps over the lid and a catch on every side.
-    for x in [-0.24, 0.24] {
-        rig.boxed(at, [x, 0.745, 0.0], [0.035, 0.132, 0.447], IRON);
-        rig.boxed(at, [x, 0.878, 0.0], [0.018, 0.006, 0.018], STUD);
+    // The straps run from front to back, over the hinge.
+    for z in [-0.24, 0.24] {
+        rig.boxed(at, [0.0, 0.745, z], [0.447, 0.132, 0.035], IRON);
+        rig.boxed(at, [0.0, 0.878, z], [0.018, 0.006, 0.018], STUD);
     }
-    for quarter in 0..4 {
-        let side = at * Mat4::from_rotation_y(quarter as f32 * std::f32::consts::FRAC_PI_2);
-        rig.boxed(side, [0.0, 0.6, 0.45], [0.075, 0.095, 0.014], BRASS);
-        rig.boxed(side, [0.0, 0.58, 0.466], [0.018, 0.03, 0.004], [52, 36, 22]);
+    // One catch, on the front.
+    rig.boxed(at, [0.45, 0.6, 0.0], [0.014, 0.095, 0.075], BRASS);
+    rig.boxed(at, [0.466, 0.58, 0.0], [0.004, 0.03, 0.018], [52, 36, 22]);
+}
+
+/// Where the lid of a chest at `cell` turns: `lift` of the way up, hinged at
+/// the back.
+pub fn chest_lid(out: &mut Vec<FxVertex>, cell: Vec3, quarter: u8, lift: f32, light: Vec3) {
+    let turn = Mat4::from_rotation_y(-(quarter as f32) * std::f32::consts::FRAC_PI_2);
+    let at = Mat4::from_translation(cell + Vec3::new(0.5, 0.0, 0.5)) * turn;
+    let hinge = Vec3::new(-0.44, 0.6, 0.0);
+    let swing = Mat4::from_translation(hinge) * Mat4::from_rotation_z(lift * 1.9) * Mat4::from_translation(-hinge);
+    model::draw(out, "blocks/chest", light, |rig| {
+        rig.joint("body", at);
+        rig.joint("lid", at * swing);
+    });
+}
+
+/// A bed two cells long, its pillow toward +x.
+fn bed(rig: &mut Rig) {
+    const FRAME: [u8; 3] = [118, 80, 50];
+    const SHEET: [u8; 3] = [226, 218, 200];
+    const BLANKET: [u8; 3] = [170, 62, 54];
+    const PILLOW: [u8; 3] = [244, 240, 228];
+    let at = Mat4::from_translation(Vec3::splat(0.5));
+    for (name, head) in [("foot", false), ("head", true)] {
+        rig.joint(name, at);
+        let end = if head { 0.45 } else { -0.45 };
+        // Legs and a board at the outer end.
+        for z in [-0.4, 0.4] {
+            rig.boxed(at, [end, -0.36, z], [0.06, 0.14, 0.07], FRAME);
+        }
+        rig.boxed(at, [end, -0.12, 0.0], [0.05, if head { 0.3 } else { 0.18 }, 0.46], FRAME);
+        rig.boxed(at, [0.0, -0.22, 0.0], [0.5, 0.06, 0.44], FRAME);
+        rig.boxed(at, [0.0, -0.08, 0.0], [0.5, 0.09, 0.42], SHEET);
+        if head {
+            rig.boxed(at, [-0.22, 0.0, 0.0], [0.28, 0.03, 0.44], BLANKET);
+            rig.boxed(at, [0.24, 0.05, 0.0], [0.17, 0.05, 0.3], PILLOW);
+        } else {
+            rig.boxed(at, [0.0, 0.0, 0.0], [0.5, 0.03, 0.44], BLANKET);
+        }
+    }
+}
+
+/// A plank door two cells tall, shut against the side of the cell its front
+/// looks away from.
+fn door(rig: &mut Rig) {
+    const BOARD: [u8; 3] = [150, 106, 66];
+    const RAIL: [u8; 3] = [106, 74, 46];
+    const BRASS: [u8; 3] = [212, 172, 80];
+    const PANE: [u8; 3] = [168, 208, 224];
+    let at = Mat4::from_translation(Vec3::splat(0.5));
+    for (name, upper) in [("bottom", false), ("top", true)] {
+        rig.joint(name, at);
+        rig.boxed(at, [-0.42, 0.0, 0.0], [0.07, 0.5, 0.49], BOARD);
+        for z in [-0.42, 0.42] {
+            rig.boxed(at, [-0.42, 0.0, z], [0.085, 0.5, 0.06], RAIL);
+        }
+        let y = if upper { 0.44 } else { -0.44 };
+        rig.boxed(at, [-0.42, y, 0.0], [0.085, 0.06, 0.4], RAIL);
+        if upper {
+            rig.boxed(at, [-0.42, 0.05, 0.0], [0.08, 0.2, 0.24], PANE);
+            rig.boxed(at, [-0.42, 0.05, 0.0], [0.09, 0.02, 0.25], RAIL);
+        } else {
+            rig.boxed(at, [-0.42, 0.4, 0.3], [0.13, 0.045, 0.045], BRASS);
+        }
     }
 }
 
@@ -294,13 +362,19 @@ fn part(rig: &mut Rig, block: Block) {
     const RED: [u8; 3] = [168, 64, 52];
     let at = Mat4::from_translation(Vec3::splat(0.5));
     rig.joint("body", at);
+    // Better engines are built the same, of better metal.
+    let (body, trim) = match block {
+        Block::EngineCopper => (COPPER, BRASS),
+        Block::EngineIron => ([188, 196, 210], [96, 150, 210]),
+        _ => (IRON, BRASS),
+    };
     match block {
-        Block::Engine => {
+        Block::Engine | Block::EngineCopper | Block::EngineIron => {
             rig.boxed(at, [0.0, -0.3, 0.0], [0.45, 0.2, 0.36], DARK);
-            rig.boxed(at, [0.0, 0.02, 0.0], [0.38, 0.14, 0.28], IRON);
+            rig.boxed(at, [0.0, 0.02, 0.0], [0.38, 0.14, 0.28], body);
             for x in [-0.24, 0.0, 0.24] {
-                rig.boxed(at, [x, 0.26, 0.0], [0.09, 0.11, 0.17], IRON);
-                rig.boxed(at, [x, 0.39, 0.0], [0.06, 0.03, 0.12], BRASS);
+                rig.boxed(at, [x, 0.26, 0.0], [0.09, 0.11, 0.17], body);
+                rig.boxed(at, [x, 0.39, 0.0], [0.06, 0.03, 0.12], trim);
             }
             for side in [-0.34, 0.34] {
                 rig.boxed(at, [0.0, 0.03, side], [0.3, 0.035, 0.035], COPPER);
@@ -334,6 +408,26 @@ fn part(rig: &mut Rig, block: Block) {
             rig.boxed(at, [-0.36, 0.14, 0.0], [0.08, 0.32, 0.34], RED);
             rig.boxed(at, [0.36, 0.0, 0.0], [0.035, 0.22, 0.035], IRON);
             rig.boxed(at, [0.36, 0.24, 0.0], [0.03, 0.03, 0.17], DARK);
+        }
+        Block::PassengerSeat => {
+            const BLUE: [u8; 3] = [62, 108, 140];
+            rig.boxed(at, [0.0, -0.38, 0.0], [0.4, 0.12, 0.4], PLANK);
+            rig.boxed(at, [0.02, -0.18, 0.0], [0.34, 0.08, 0.34], BLUE);
+            rig.boxed(at, [-0.36, 0.1, 0.0], [0.08, 0.28, 0.34], BLUE);
+        }
+        // A turntable on a stub axle: wheels beside it follow it round.
+        Block::Pivot => {
+            rig.boxed(at, [0.0, -0.36, 0.0], [0.4, 0.14, 0.4], DARK);
+            rig.boxed(at, [0.0, -0.06, 0.0], [0.16, 0.16, 0.16], IRON);
+            rig.boxed(at, [0.0, 0.16, 0.0], [0.32, 0.07, 0.32], [92, 140, 108]);
+            rig.boxed(at, [0.0, 0.0, 0.0], [0.07, 0.07, 0.49], BRASS);
+            rig.boxed(at, [0.22, 0.25, 0.0], [0.16, 0.025, 0.045], YELLOW);
+        }
+        Block::LiftPost => {
+            rig.boxed(at, [0.0, 0.0, 0.0], [0.17, 0.5, 0.17], IRON);
+            for y in [-0.3, 0.1] {
+                rig.boxed(at, [0.0, y, 0.0], [0.2, 0.08, 0.2], YELLOW);
+            }
         }
         _ => {
             // The lift: a striped table on crossed arms.
@@ -378,7 +472,9 @@ pub fn sources() -> Vec<(String, Describe)> {
     list.push(("blocks/torch".to_string(), Box::new(move |rig| torch(rig, middle))));
     list.push(("blocks/cactus".to_string(), Box::new(cactus)));
     list.push(("blocks/chest".to_string(), Box::new(chest)));
-    for block in Block::ITEMS.into_iter().filter(|b| b.is_part()) {
+    list.push(("blocks/door".to_string(), Box::new(door)));
+    list.push(("blocks/bed".to_string(), Box::new(bed)));
+    for block in Block::ITEMS.into_iter().filter(|b| b.is_part()).chain([Block::LiftPost]) {
         list.push((block_model(block), Box::new(move |rig| part(rig, block))));
     }
     for &kind in Crop::ALL {

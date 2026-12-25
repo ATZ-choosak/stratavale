@@ -334,6 +334,7 @@ fn surface(material: u8, px: i32, py: i32, side: bool, color: [u8; 3]) -> [u8; 3
 /// The built-in picture of a block face, `row` counted from the top. Holes in
 /// leaves and glass are left clear.
 pub fn drawn_face(block: Block, face_y: i32, x: usize, row: usize) -> [u8; 4] {
+    let block = block.base();
     let (color, material) = block.appearance(face_y);
     let (px, py) = (x as i32, (TEXELS - 1 - row) as i32);
     let side = face_y == 0;
@@ -341,8 +342,26 @@ pub fn drawn_face(block: Block, face_y: i32, x: usize, row: usize) -> [u8; 4] {
     if block == Block::Chest {
         return solid(chest(px, py, side, color));
     }
+    if block == Block::JobBoard && side {
+        // Slips of paper pinned to boards.
+        let slip = |x0: i32, y0: i32, w: i32, h: i32| (x0..x0 + w).contains(&px) && (y0..y0 + h).contains(&py);
+        if slip(2, 8, 5, 6) || slip(9, 7, 5, 5) || slip(4, 2, 7, 4) {
+            let pin = (px, py) == (4, 13) || (px, py) == (11, 11) || (px, py) == (7, 5);
+            let line = py % 2 == 0 && px % 7 != 2;
+            return solid(if pin {
+                [176, 56, 44]
+            } else if line {
+                [150, 136, 104]
+            } else {
+                [218, 204, 168]
+            });
+        }
+    }
     if block.is_part() {
         return solid(part_face(block, px, py, color));
+    }
+    if let Some(painted) = building(block, px, py, side, color) {
+        return solid(painted);
     }
     match material {
         MAT_GLOW => solid(scale(color, 0.95 + 0.2 * hash3(px / 2, py / 2, 3))),
@@ -380,6 +399,108 @@ fn chest(px: i32, py: i32, side: bool, color: [u8; 3]) -> [u8; 3] {
         return [84, 86, 96];
     }
     if frame { scale(color, 0.55) } else { surface(MAT_PLANKS, px, py, side, color) }
+}
+
+/// The faces of the things that are only there to build with.
+fn building(block: Block, px: i32, py: i32, side: bool, color: [u8; 3]) -> Option<[u8; 3]> {
+    let speck = |by: f32| scale(color, 1.0 - by / 2.0 + by * hash3(px, py, block as i32));
+    let edge = px == 0 || px == 15 || py == 0 || py == 15;
+    // Courses of `tall` rows, each stone `wide` long, staggered.
+    let courses = |tall: i32, wide: i32, mortar: [u8; 3]| {
+        let row = py / tall;
+        let along = px + row * wide / 2;
+        if py % tall == 0 || along % wide == 0 {
+            mortar
+        } else {
+            scale(color, 0.88 + 0.24 * hash3(along / wide, row, block as i32))
+        }
+    };
+    Some(match block {
+        Block::Brick => courses(4, 8, [196, 186, 170]),
+        Block::StoneBrick => courses(8, 16, scale(color, 0.62)),
+        Block::PolishedSlate if edge => scale(color, 0.72),
+        Block::PolishedSlate => scale(color, 0.96 + 0.16 * (px + py) as f32 / 30.0),
+        // Rows of tiles, rounded at the foot.
+        Block::ClayTile | Block::SlateTile => {
+            let along = (px + py / 5 * 2) % 4;
+            let foot = py % 5 == 0;
+            scale(
+                color,
+                if foot {
+                    0.6
+                } else if along == 0 {
+                    0.78
+                } else {
+                    0.95 + 0.04 * (py % 5) as f32
+                },
+            )
+        }
+        Block::Thatch => {
+            let straw = hash3(px, py / 6, 7);
+            scale(color, if py % 6 == 0 { 0.66 } else { 0.8 + 0.4 * straw })
+        }
+        Block::Plaster => speck(0.1),
+        Block::TimberFrame => {
+            if edge || px == 1 || px == 14 || side && (px - py).abs() < 2 {
+                [96, 68, 46]
+            } else {
+                speck(0.08)
+            }
+        }
+        Block::Cobble => {
+            let (cx, cy) = ((px + py / 5 * 2) / 5, py / 5);
+            let gap = (px + py / 5 * 2) % 5 == 0 || py % 5 == 0;
+            if gap { scale(color, 0.55) } else { scale(color, 0.82 + 0.36 * hash3(cx, cy, 3)) }
+        }
+        Block::Concrete if py == 0 || px == 0 => scale(color, 0.84),
+        Block::Concrete => speck(0.14),
+        Block::TinRoof => scale(color, [0.74, 0.9, 1.14, 0.96][px as usize % 4]),
+        Block::SteelPlate | Block::RustPlate => {
+            let rivet = matches!(px, 2 | 13) && matches!(py, 2 | 13);
+            if rivet {
+                [190, 196, 204]
+            } else if edge {
+                scale(color, 0.6)
+            } else if block == Block::RustPlate && hash3(px / 3, py / 3, 9) > 0.55 {
+                [180, 96, 48]
+            } else {
+                speck(0.1)
+            }
+        }
+        Block::Canvas => scale(color, if (px + py) % 2 == 0 { 0.94 } else { 1.04 } - if px == 8 { 0.18 } else { 0.0 }),
+        Block::Crate => {
+            if edge || px == 1 || px == 14 || py == 1 || py == 14 || (px - py).abs() < 2 {
+                scale(color, 0.62)
+            } else {
+                surface(MAT_PLANKS, px, py, side, color)
+            }
+        }
+        Block::Barrel if side => {
+            if matches!(py, 2 | 3 | 12 | 13) {
+                [84, 86, 96]
+            } else {
+                scale(color, if px % 4 == 0 { 0.66 } else { 0.9 + 0.2 * hash3(px / 4, 0, 5) })
+            }
+        }
+        Block::Barrel => {
+            let d = (px as f32 - 7.5).hypot(py as f32 - 7.5);
+            if d > 7.0 { [84, 86, 96] } else { scale(color, if d as i32 % 3 == 0 { 0.8 } else { 1.0 }) }
+        }
+        Block::Lantern if edge || px == 7 || px == 8 || py == 2 || py == 13 => [70, 58, 46],
+        Block::Lantern => scale(color, 1.1 - ((px - 7).abs() + (py - 7).abs()) as f32 * 0.02),
+        Block::Paving if px == 0 || py == 0 || px == 8 && py < 8 || py == 8 => scale(color, 0.72),
+        Block::Paving => speck(0.12),
+        Block::SolarPanel if edge => [168, 174, 184],
+        Block::SolarPanel if px % 5 == 0 || py % 5 == 0 => [140, 160, 200],
+        Block::SolarPanel => scale(color, 0.85 + (px + py) as f32 * 0.012),
+        Block::Pipes => {
+            let across = if side { py % 8 } else { px % 8 };
+            let joint = if side { px == 4 || px == 5 } else { py == 4 || py == 5 };
+            let shade = [0.45, 0.8, 1.1, 1.25, 1.1, 0.9, 0.7, 0.45][across as usize];
+            scale(if joint { [120, 126, 138] } else { color }, shade)
+        }
+        _ => return None,
+    })
 }
 
 /// A speckled egg in the colours of what comes out of it.
@@ -451,7 +572,14 @@ fn part_face(block: Block, px: i32, py: i32, color: [u8; 3]) -> [u8; 3] {
         }
         Block::Engine if (4..12).contains(&py) && px % 3 == 0 && !frame => [46, 46, 54],
         Block::Engine if py >= 12 => [196, 150, 80],
-        Block::DriverSeat if py < 5 => [112, 78, 50],
+        Block::DriverSeat | Block::PassengerSeat if py < 5 => [112, 78, 50],
+        Block::Pivot if (d - 5.0).abs() < 1.0 || d < 2.0 => [206, 164, 84],
+        Block::LiftPost if !(5..11).contains(&px) => [40, 36, 32],
+        Block::Bed if py < 4 && px < 6 => [244, 240, 228],
+        Block::Bed if py >= 11 => [118, 80, 50],
+        Block::Door if frame || px == 8 || py == 9 => [96, 68, 44],
+        Block::Door if (11..13).contains(&px) && (6..8).contains(&py) => [212, 172, 80],
+        Block::EngineCopper | Block::EngineIron if (4..12).contains(&py) && px % 3 == 0 && !frame => [46, 46, 54],
         _ if frame => scale(color, 0.6),
         _ => color,
     }
@@ -773,6 +901,14 @@ fn goods(block: Block, px: usize, py: usize) -> Option<[u8; 3]> {
     };
     let lit = x < 0.5;
     match block {
+        // An open jaw at one end of a slanting shank, a ring at the other.
+        Block::Wrench => {
+            let (along, across) = ((x + y) * 0.707, (x - y) * 0.707);
+            let shank = across.abs() < 1.4 && along.abs() < 6.0;
+            let jaw = round(3.8, 3.8, 3.6, 3.6) && !(across.abs() < 1.3 && along > 4.6);
+            let tail = round(-4.2, -4.2, 2.8, 2.8) && !round(-4.2, -4.2, 1.2, 1.2);
+            (shank || jaw || tail).then(|| body(lit))?
+        }
         // Sacks of feed, tied at the neck.
         Block::Compost | Block::FishMeal => {
             if (10.0..12.0).contains(&(y + 7.5)) && x.abs() < 3.0 {

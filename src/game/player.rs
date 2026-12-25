@@ -90,6 +90,16 @@ impl Player {
         lo.cmplt(min + Vec3::ONE).all() && hi.cmpgt(min).all()
     }
 
+    /// Whether someone standing at `position` is in the way of a shut door or
+    /// the low body of a bed.
+    pub fn meets_panel(position: Vec3, cell: IVec3, door: Block) -> bool {
+        let Some((low, high)) = door.partial_box() else { return false };
+        let lo = position - Vec3::new(HALF_WIDTH, 0.0, HALF_WIDTH);
+        let hi = position + Vec3::new(HALF_WIDTH, HEIGHT, HALF_WIDTH);
+        let cell = cell.as_vec3();
+        lo.cmplt(cell + Vec3::from(high)).all() && hi.cmpgt(cell + Vec3::from(low)).all()
+    }
+
     pub fn eye(&self) -> Vec3 {
         self.position + Vec3::new(0.0, EYE, 0.0)
     }
@@ -181,7 +191,16 @@ impl Player {
     pub fn collides(position: Vec3, block_at: &impl Fn(IVec3) -> Block) -> bool {
         let lo = (position - Vec3::new(HALF_WIDTH, 0.0, HALF_WIDTH)).floor().as_ivec3();
         let hi = (position + Vec3::new(HALF_WIDTH, HEIGHT, HALF_WIDTH) - Vec3::splat(1e-4)).floor().as_ivec3();
-        (lo.y..=hi.y).any(|y| (lo.z..=hi.z).any(|z| (lo.x..=hi.x).any(|x| block_at(IVec3::new(x, y, z)).is_solid())))
+        (lo.y..=hi.y).any(|y| {
+            (lo.z..=hi.z).any(|z| {
+                (lo.x..=hi.x).any(|x| {
+                    let cell = IVec3::new(x, y, z);
+                    let block = block_at(cell);
+                    // Only the plank of a door is in the way, not its whole cell.
+                    block.is_solid() && (block.partial_box().is_none() || Self::meets_panel(position, cell, block))
+                })
+            })
+        })
     }
 
     /// Moves along one axis; returns true if something stopped the movement.

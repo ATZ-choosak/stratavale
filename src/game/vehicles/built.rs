@@ -23,16 +23,23 @@ pub struct Part {
 
 /// How heavy a block is beside the water it pushes aside.
 fn weight(block: Block) -> f32 {
-    match block {
+    match block.base() {
         Block::Planks | Block::Workbench | Block::Chest => 0.45,
         Block::Wood => 0.6,
         Block::Leaves | Block::AmberLeaves | Block::PineLeaves => 0.2,
-        Block::DriverSeat => 0.3,
+        Block::DriverSeat | Block::PassengerSeat => 0.3,
+        Block::Pivot => 0.7,
+        Block::Canvas | Block::Thatch => 0.2,
+        Block::Crate | Block::Barrel | Block::Door | Block::TimberFrame => 0.5,
         Block::DriveWheel => 0.6,
         Block::Propeller => 0.8,
         Block::Glass => 1.2,
         Block::Engine => 1.8,
-        Block::Dirt | Block::Grass | Block::Sand | Block::Gravel | Block::Snow => 1.6,
+        Block::EngineCopper => 2.1,
+        Block::EngineIron => 2.6,
+        Block::Dirt | Block::Grass | Block::DryGrass | Block::Sand | Block::RedSand | Block::Gravel | Block::Snow => {
+            1.6
+        }
         Block::Anvil => 4.0,
         _ => 2.5,
     }
@@ -43,7 +50,7 @@ fn mass(parts: &[Part]) -> f32 {
 }
 
 fn count(parts: &[Part], block: Block) -> usize {
-    parts.iter().filter(|p| p.block == block).count()
+    parts.iter().filter(|p| p.block.base() == block).count()
 }
 
 /// Height of the underside above the machine's position.
@@ -86,30 +93,81 @@ pub(super) fn buoyancy(v: &Vehicle, dt: f32, terrain: &impl Terrain) -> f32 {
     rise.clamp(-20.0, 4.0)
 }
 
+/// Whether the part can be driven: a wheel set to roll the way the machine
+/// faces, or a screw.
+fn drivable(block: Block) -> bool {
+    match block.base() {
+        Block::DriveWheel => block.quarter().is_multiple_of(2),
+        Block::Propeller => true,
+        _ => false,
+    }
+}
+
+/// Each engine that is coupled to something it can turn.
+fn working(v: &Vehicle) -> impl Iterator<Item = f32> {
+    v.parts.iter().enumerate().filter_map(|(i, p)| {
+        let coupled = v.links.iter().any(|&(from, to)| {
+            usize::from(from) == i && v.parts.get(usize::from(to)).is_some_and(|t| drivable(t.block))
+        });
+        p.block.engine_power().filter(|_| coupled)
+    })
+}
+
 /// Engines pushing against weight.
-fn power(parts: &[Part]) -> f32 {
-    count(parts, Block::Engine) as f32 * 12.0 / mass(parts)
+fn power(v: &Vehicle) -> f32 {
+    working(v).sum::<f32>() * 12.0 / mass(&v.parts)
+}
+
+/// Whether an engine is coupled to the screw at `index`.
+fn screw_driven(v: &Vehicle, index: usize) -> bool {
+    v.links.iter().any(|&(from, to)| {
+        usize::from(to) == index && v.parts.get(usize::from(from)).is_some_and(|p| p.block.engine_power().is_some())
+    })
+}
+
+/// Whether the wheel at `index` sits on a pivot that the driver's seat works,
+/// and which way it is turned: front wheels with the turn, back ones against.
+pub fn steered(v: &Vehicle, index: usize) -> Option<f32> {
+    let wheel = v.parts.get(index)?;
+    v.links.iter().find_map(|&(from, to)| {
+        let (seat, pivot) = (v.parts.get(usize::from(from))?, v.parts.get(usize::from(to))?);
+        let works = seat.block.base() == Block::DriverSeat && pivot.block == Block::Pivot;
+        let beside = usize::from(to) == index || pivot.at.distance(wheel.at) < 1.1;
+        (works && beside).then_some(if pivot.at.x >= seat.at.x - 0.5 { 1.0 } else { -1.0 })
+    })
+}
+
+/// Whether the driver can turn it: steered wheels, or a driven screw.
+pub fn steerable(v: &Vehicle) -> bool {
+    v.free_steer
+        || (0..v.parts.len()).any(|i| {
+            let part = v.parts[i].block.base();
+            part == Block::DriveWheel && steered(v, i).is_some() || part == Block::Propeller && screw_driven(v, i)
+        })
 }
 
 /// Whether a screw is under water.
 fn screw_wet(v: &Vehicle, terrain: &impl Terrain) -> bool {
-    let mut screws = v.parts.iter().filter(|p| p.block == Block::Propeller);
-    screws.any(|p| surface_at(v.place(p.at) - Vec3::Y * 0.3, terrain).is_some_and(|s| v.place(p.at).y - 0.4 < s))
+    let mut screws =
+        v.parts.iter().enumerate().filter(|&(i, p)| p.block.base() == Block::Propeller && screw_driven(v, i));
+    screws.any(|(_, p)| surface_at(v.place(p.at) - Vec3::Y * 0.3, terrain).is_some_and(|s| v.place(p.at).y - 0.4 < s))
 }
 
 /// Whether it stands on its wheels.
 fn on_wheels(v: &Vehicle) -> bool {
     let low = bottom(&v.parts);
-    v.parts.iter().any(|p| p.block == Block::DriveWheel && p.at.y - 0.5 < low + 0.1)
+    v.parts.iter().any(|p| p.block.base() == Block::DriveWheel && p.at.y - 0.5 < low + 0.1)
 }
 
 pub(super) fn top_speed(v: &Vehicle, terrain: &impl Terrain) -> f32 {
-    let driven = if v.fuel > 0.0 { power(&v.parts) } else { 0.0 };
+    let driven = if v.fuel > 0.0 { power(v) } else { 0.0 };
+    // Better engines also raise the speed it tops out at.
+    let best = working(v).fold(1.0, f32::max);
     if screw_wet(v, terrain) && driven > 0.0 {
         let screws = count(&v.parts, Block::Propeller).min(4) as f32;
-        (3.0 + driven * 2.0 + screws).min(12.0)
+        (3.0 + driven * 2.0 + screws).min(9.0 + 3.0 * best)
     } else if on_wheels(v) {
-        if driven > 0.0 { (4.0 + driven * 2.5).min(13.0) } else { 1.4 }
+        if driven > 0.0 { (4.0 + driven * 2.5).min(10.0 + 3.0 * best) } else { 1.4 }
     } else if afloat(v, terrain) {
         // Poled along.
         1.2
@@ -120,7 +178,7 @@ pub(super) fn top_speed(v: &Vehicle, terrain: &impl Terrain) -> f32 {
 
 /// How quickly it takes up a new speed.
 pub(super) fn ease(v: &Vehicle, afloat: bool) -> f32 {
-    let quick = 0.5 + power(&v.parts);
+    let quick = 0.5 + power(v);
     if afloat { quick.min(1.2) } else { quick.clamp(1.0, 3.0) }
 }
 
@@ -140,10 +198,8 @@ fn tidy(v: Vec3) -> Vec3 {
     (v * 2.0).round() * 0.5
 }
 
-/// The blocks standing on the lift at `lift`, as a machine whose front is the
-/// way `yaw` looks, and the cells they were taken from. Says why if there is
-/// nothing to drive.
-pub fn assemble(lift: IVec3, yaw: f32, terrain: &impl Terrain) -> Result<(Vehicle, Vec<IVec3>), &'static str> {
+/// Every block built on the lift at `lift`.
+pub fn structure(lift: IVec3, terrain: &impl Terrain) -> Result<Vec<IVec3>, &'static str> {
     let start = lift + IVec3::Y;
     let belongs = |c: IVec3| {
         let block = terrain.block(c);
@@ -151,8 +207,8 @@ pub fn assemble(lift: IVec3, yaw: f32, terrain: &impl Terrain) -> Result<(Vehicl
             && c.y < HEIGHT
             && (c.x - lift.x).abs() <= SPREAD
             && (c.z - lift.z).abs() <= SPREAD
-            && block.is_solid()
-            && !matches!(block, Block::Bedrock | Block::BuildLift)
+            && (block.is_solid() || block.door_state().is_some())
+            && !matches!(block, Block::Bedrock | Block::BuildLift | Block::LiftPost)
     };
     if !belongs(start) {
         return Err("Build on top of the lift first");
@@ -172,29 +228,62 @@ pub fn assemble(lift: IVec3, yaw: f32, terrain: &impl Terrain) -> Result<(Vehicl
             return Err("Too big, or it touches the hillside: keep it clear of the ground");
         }
     }
-    if !cells.iter().any(|&c| terrain.block(c) == Block::DriverSeat) {
-        return Err("It needs a driver seat");
-    }
+    Ok(cells)
+}
+
+/// The blocks standing on the lift, as a machine whose front is the way the
+/// driver's seat looks, and the cells they were taken from. `links` are the
+/// couplings made with the wrench. Says why if there is nothing to drive.
+pub fn assemble(
+    lift: IVec3,
+    links: &[(IVec3, IVec3)],
+    terrain: &impl Terrain,
+) -> Result<(Vehicle, Vec<IVec3>), &'static str> {
+    let cells = structure(lift, terrain)?;
+    let seat = cells.iter().map(|&c| terrain.block(c)).find(|b| b.base() == Block::DriverSeat);
+    let Some(seat) = seat else { return Err("It needs a driver seat") };
     let lo = cells.iter().fold(IVec3::MAX, |a, &c| a.min(c));
     let hi = cells.iter().fold(IVec3::MIN, |a, &c| a.max(c));
     let mut pivot = (lo + hi + IVec3::ONE).as_vec3() * 0.5;
     pivot.y = lo.y as f32;
-    let quarter = (yaw / std::f32::consts::FRAC_PI_2).round() as i32;
+    let quarter = i32::from(seat.quarter());
     let turn = into_frame(quarter);
-    let parts =
-        cells.iter().map(|&c| Part { at: tidy(turn * (c.as_vec3() + 0.5 - pivot)), block: terrain.block(c) }).collect();
-    let yaw = quarter.rem_euclid(4) as f32 * std::f32::consts::FRAC_PI_2;
-    let mut machine = Vehicle::new(Craft::Built, pivot, yaw);
+    let parts = cells
+        .iter()
+        .map(|&c| {
+            let block = terrain.block(c);
+            let at = tidy(turn * (c.as_vec3() + 0.5 - pivot));
+            Part { at, block: facing(block, i32::from(block.quarter()) - quarter) }
+        })
+        .collect();
+    let mut machine = Vehicle::new(Craft::Built, pivot, quarter as f32 * std::f32::consts::FRAC_PI_2);
     machine.parts = parts;
+    let index = |c: IVec3| cells.iter().position(|&x| x == c).map(|i| i as u16);
+    machine.links = links.iter().filter_map(|&(a, b)| Some((index(a)?, index(b)?))).collect();
     Ok((machine, cells))
+}
+
+/// `block` facing `quarter`, if it is one that faces a way.
+fn facing(block: Block, quarter: i32) -> Block {
+    if block.is_directional() { block.turned(quarter.rem_euclid(4) as u8) } else { block }
+}
+
+/// A machine set back into blocks.
+pub struct Pieces {
+    pub cells: Vec<(IVec3, Block)>,
+    pub links: Vec<(IVec3, IVec3)>,
 }
 
 /// The cells a machine fills when set back on the lift at `lift`, squared up,
 /// or None if something is in the way.
-pub fn take_apart(machine: &Vehicle, lift: IVec3, terrain: &impl Terrain) -> Option<Vec<(IVec3, Block)>> {
+pub fn take_apart(machine: &Vehicle, lift: IVec3, terrain: &impl Terrain) -> Option<Pieces> {
     let quarter = (machine.yaw / std::f32::consts::FRAC_PI_2).round() as i32;
     let turn = into_frame(-quarter);
-    let offsets: Vec<(Vec3, Block)> = machine.parts.iter().map(|p| (tidy(turn * p.at), p.block)).collect();
+    let offsets: Vec<(Vec3, Block)> = machine
+        .parts
+        .iter()
+        .map(|p| (tidy(turn * p.at), facing(p.block, i32::from(p.block.quarter()) + quarter)))
+        .collect();
     let lo = offsets.iter().fold(Vec3::MAX, |a, &(o, _)| a.min(o));
     let hi = offsets.iter().fold(Vec3::MIN, |a, &(o, _)| a.max(o));
     // Over the lift's column, moved only as far as keeps to whole cells.
@@ -213,5 +302,21 @@ pub fn take_apart(machine: &Vehicle, lift: IVec3, terrain: &impl Terrain) -> Opt
         lift + IVec3::Y - near
     };
     let cells: Vec<(IVec3, Block)> = cells.into_iter().map(|(c, b)| (c + shift, b)).collect();
-    cells.iter().all(|&(c, _)| c.y < HEIGHT && terrain.block(c) == Block::Air).then_some(cells)
+    let at = |i: u16| cells.get(usize::from(i)).map(|&(c, _)| c);
+    let links = machine.links.iter().filter_map(|&(a, b)| Some((at(a)?, at(b)?))).collect();
+    let free = cells.iter().all(|&(c, _)| c.y < HEIGHT && terrain.block(c) == Block::Air);
+    free.then_some(Pieces { cells, links })
+}
+
+/// Couples every engine to every wheel and screw, for machines saved before
+/// there was a wrench.
+pub fn couple_all(machine: &mut Vehicle) {
+    let of = |wanted: fn(Block) -> bool| -> Vec<u16> {
+        let parts = machine.parts.iter().enumerate();
+        parts.filter(|(_, p)| wanted(p.block)).map(|(i, _)| i as u16).collect()
+    };
+    let engines = of(|b| b.engine_power().is_some());
+    let turned = of(drivable);
+    machine.links = engines.iter().flat_map(|&e| turned.iter().map(move |&w| (e, w))).collect();
+    machine.free_steer = true;
 }

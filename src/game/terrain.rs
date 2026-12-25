@@ -4,6 +4,8 @@ use glam::{IVec3, Vec3};
 
 use crate::world::World;
 use crate::world::block::Block;
+use crate::world::camp::Camp;
+use crate::world::village::Village;
 use crate::world::worldgen::Biome;
 
 /// The part of the world the rules need.
@@ -16,9 +18,19 @@ pub trait Terrain {
         self.set_blocks(&[(p, block)]) > 0
     }
 
+    /// Bandit camps within reach of a column.
+    fn camps(&self, _x: i32, _z: i32, _reach: i32) -> Vec<Camp> {
+        Vec::new()
+    }
+
     /// Whether the terrain at `p` is known yet.
     fn biome(&self, _x: i32, _z: i32) -> Option<Biome> {
         None
+    }
+
+    /// Villages within about `reach` of a column.
+    fn villages(&self, _x: i32, _z: i32, _reach: i32) -> Vec<Village> {
+        Vec::new()
     }
 
     /// Whether the terrain at `p` is known yet.
@@ -38,6 +50,14 @@ impl Terrain for World {
 
     fn biome(&self, x: i32, z: i32) -> Option<Biome> {
         Some(self.generator.column(x, z).biome)
+    }
+
+    fn villages(&self, x: i32, z: i32, reach: i32) -> Vec<Village> {
+        self.generator.villages_around(x, z, reach)
+    }
+
+    fn camps(&self, x: i32, z: i32, reach: i32) -> Vec<Camp> {
+        self.generator.camps_around(x, z, reach)
     }
 
     fn loaded(&self, p: IVec3) -> bool {

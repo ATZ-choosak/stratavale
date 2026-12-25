@@ -338,7 +338,33 @@ fn shaped(mesh: &mut MeshData, at: [i32; 3], block: Block, (below, above): (Bloc
             let turn = turned(seed % 4);
             modelled(mesh, &name, light, MAT_PLAIN, |_| Some(turn));
         }
-        _ => modelled(mesh, &name, light, MAT_PLAIN, |_| Some(cell)),
+        // The game draws an open chest itself.
+        _ if block == Block::ChestOpen => {}
+        _ if block.bed_state().is_some() => {
+            let Some((quarter, head)) = block.bed_state() else { return };
+            let placed = turned((4 - quarter as u64) % 4);
+            let half = if head { "head" } else { "foot" };
+            modelled(mesh, &name, light, MAT_PLAIN, |part| (part == half).then_some(placed));
+        }
+        _ if block.door_state().is_some() => {
+            let Some((quarter, open, top)) = block.door_state() else { return };
+            // Open, it swings on its hinge to lie along the side.
+            let hinge = Vec3::new(0.08, 0.0, 0.03);
+            let swing = if open {
+                Mat4::from_translation(hinge)
+                    * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2)
+                    * Mat4::from_translation(-hinge)
+            } else {
+                Mat4::IDENTITY
+            };
+            let placed = turned((4 - quarter as u64) % 4) * swing;
+            let half = if top { "top" } else { "bottom" };
+            modelled(mesh, &name, light, MAT_PLAIN, |part| (part == half).then_some(placed));
+        }
+        _ => {
+            let placed = turned((4 - block.quarter() as u64) % 4);
+            modelled(mesh, &name, light, MAT_PLAIN, |_| Some(placed));
+        }
     }
 }
 

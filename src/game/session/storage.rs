@@ -18,8 +18,8 @@ pub enum Hold {
 
 impl Session {
     pub(super) fn open_chest(&mut self, at: IVec3) {
+        // The screen comes up once the lid has.
         self.hold_open = Some(Hold::Chest(at));
-        self.open_hold = true;
         self.cues.push((Cue::Place(Block::Planks), Some(at.as_vec3() + Vec3::splat(0.5))));
     }
 

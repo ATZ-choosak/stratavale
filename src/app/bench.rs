@@ -104,6 +104,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                     entities: &scene.entities,
                     hand: &scene.hand,
                     ui: &[],
+                    waves: None,
                 },
             );
             let submitted = started.elapsed().as_secs_f32() * 1000.0;

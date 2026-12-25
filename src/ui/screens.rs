@@ -130,6 +130,9 @@ impl Canvas {
             format!("Backpack: {bag}.  Drop: {drop}.  Hold right mouse to eat")
         };
         self.centered(self.height - 14.0 * u, u, &help, DIM);
+        if let Some(way) = state.session.compass.as_ref().filter(|w| !w.is_empty()) {
+            self.centered(self.height - 26.0 * u, u, &format!("Another colony - {way}"), ACCENT);
+        }
     }
 
     /// A chest or the hold of a cart or boat above the backpack; drag between
@@ -200,7 +203,7 @@ impl Canvas {
         let hotbar_y = if creative {
             let left = ((self.width - 9.0 * 24.0 * u - 8.0 * 3.0 * u) / 2.0).round();
             for (i, tab) in ItemTab::ALL.into_iter().enumerate() {
-                let r = Rect { x: panel.x + (7.0 + i as f32 * 44.0) * u, y: top + 22.0 * u, w: 42.0 * u, h: 15.0 * u };
+                let r = Rect { x: panel.x + (6.0 + i as f32 * 38.6) * u, y: top + 22.0 * u, w: 37.0 * u, h: 15.0 * u };
                 self.button(r, tab.name(), Action::ItemTab(tab));
                 if tab == state.item_tab {
                     self.rect(Rect { y: r.y + r.h, h: 2.0 * u, ..r }, ACCENT);

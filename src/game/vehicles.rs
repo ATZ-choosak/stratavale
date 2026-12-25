@@ -1,16 +1,18 @@
 //! Carts, boats and the vehicles players build: where they are, what they
 //! carry and how they move. Unlike animals they are saved with the world.
 
+use crate::game::mobs::Kind;
 use glam::{IVec3, Mat3, Vec3};
 
 use super::mobs::ray_box;
 use super::player::current_at;
+use super::ripples::Ripples;
 use super::{Stack, Terrain};
 use crate::world::block::Block;
 
 mod built;
 mod water;
-pub use built::{MAX_PARTS, Part, assemble, take_apart};
+pub use built::{MAX_PARTS, Part, assemble, couple_all, steerable, steered, structure, take_apart};
 pub use water::{Splash, SplashKind, surface_at};
 
 /// Slots in the largest hold.
@@ -83,6 +85,18 @@ impl Craft {
     }
 }
 
+/// What changes about the look of a vehicle from step to step.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+struct Pose {
+    position: Vec3,
+    yaw: f32,
+    pitch: f32,
+    roll: f32,
+    stroke: f32,
+    spin: f32,
+    travel: f32,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Vehicle {
     pub kind: Craft,
@@ -98,6 +112,12 @@ pub struct Vehicle {
     pub fodder: f32,
     /// What a built machine is made of; empty for the others.
     pub parts: Vec<Part>,
+    /// Couplings between parts: engine to wheel or screw, seat to pivot.
+    pub links: Vec<(u16, u16)>,
+    /// Turns without a steering pivot: machines from before there were any.
+    pub free_steer: bool,
+    /// Animals sitting in passenger seats, by the seat's part.
+    pub riders: Vec<(u16, Kind)>,
     /// Seconds the engine still runs on the coal it has taken.
     pub fuel: f32,
     pub speed: f32,
@@ -119,6 +139,8 @@ pub struct Vehicle {
     /// How hard the engine is running, 0..1, and how far the screw has turned.
     pub revs: f32,
     pub spin: f32,
+    /// How it stood a step ago, for drawing between steps.
+    was: Pose,
     /// Seconds it has existed, for the slap of the waves.
     age: f32,
     /// Distance sailed since the last mark of the wake.
@@ -139,6 +161,9 @@ impl Vehicle {
             cargo: [None; CARGO],
             fodder: 0.0,
             parts: Vec::new(),
+            links: Vec::new(),
+            free_steer: false,
+            riders: Vec::new(),
             fuel: 0.0,
             speed: 0.0,
             travel: 0.0,
@@ -152,12 +177,52 @@ impl Vehicle {
             backing: 1.0,
             revs: 0.0,
             spin: 0.0,
+            was: Pose { position, yaw, ..Pose::default() },
             age: 0.0,
             wake: 0.0,
             rise: 0.0,
             grounded: false,
             fall_peak: position.y,
         }
+    }
+
+    fn pose(&self) -> Pose {
+        Pose {
+            position: self.position,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            roll: self.roll,
+            stroke: self.stroke,
+            spin: self.spin,
+            travel: self.travel,
+        }
+    }
+
+    /// Where it was before the last step.
+    pub fn last_position(&self) -> Vec3 {
+        self.was.position
+    }
+
+    /// The vehicle as it looks `t` of the way from the step before to this one.
+    pub fn between(&self, t: f32) -> Vehicle {
+        let mut shown = self.clone();
+        let was = self.was;
+        // Jumps, such as being set down, are not blended.
+        if was.position.distance_squared(self.position) > 1.0 {
+            return shown;
+        }
+        let turn = |a: f32, b: f32| {
+            let d = (b - a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            a + d * t
+        };
+        shown.position = was.position.lerp(self.position, t);
+        shown.yaw = turn(was.yaw, self.yaw);
+        shown.stroke = turn(was.stroke, self.stroke);
+        shown.spin = turn(was.spin, self.spin);
+        shown.pitch = was.pitch + (self.pitch - was.pitch) * t;
+        shown.roll = was.roll + (self.roll - was.roll) * t;
+        shown.travel = was.travel + (self.travel - was.travel) * t;
+        shown
     }
 
     pub fn forward(&self) -> Vec3 {
@@ -189,7 +254,7 @@ impl Vehicle {
             Craft::Boat => self.position + Vec3::Y * 0.35,
             Craft::Motorboat => self.place(Vec3::new(-0.3, 0.4, 0.0)),
             Craft::Built => {
-                let seat = self.parts.iter().find(|p| p.block == Block::DriverSeat);
+                let seat = self.parts.iter().find(|p| p.block.base() == Block::DriverSeat);
                 self.place(seat.map_or(Vec3::Y, |p| p.at))
             }
         }
@@ -197,7 +262,22 @@ impl Vehicle {
 
     /// Whether it has an engine that wants coal.
     pub fn motorised(&self) -> bool {
-        self.kind == Craft::Motorboat || self.parts.iter().any(|p| p.block == Block::Engine)
+        self.kind == Craft::Motorboat || self.parts.iter().any(|p| p.block.engine_power().is_some())
+    }
+
+    /// Where someone on the part at `index` sits.
+    pub fn part_point(&self, index: usize) -> Vec3 {
+        self.place(self.parts.get(index).map_or(Vec3::Y, |p| p.at))
+    }
+
+    /// The part of a machine a ray meets first.
+    pub fn part_hit(&self, origin: Vec3, direction: Vec3) -> Option<usize> {
+        let turn = Mat3::from_rotation_y(self.yaw);
+        let (origin, direction) = (turn * (origin - self.position), turn * direction);
+        let half = Vec3::splat(0.5);
+        let parts = self.parts.iter().enumerate();
+        let met = parts.filter_map(|(i, p)| Some((i, ray_box(origin, direction, p.at - half, p.at + half)?)));
+        met.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
     }
 
     /// Distance along a ray to it, if the ray meets it.
@@ -243,7 +323,7 @@ impl Vehicle {
                 pull * match at(-0.3) {
                     Block::Gravel | Block::Planks | Block::Sandstone => 1.25,
                     Block::Snow => 0.6,
-                    Block::Dirt | Block::Grass if mud => 0.8,
+                    Block::Dirt | Block::Grass | Block::DryGrass if mud => 0.8,
                     _ => 1.0,
                 }
             }
@@ -262,6 +342,7 @@ impl Vehicle {
         terrain: &impl Terrain,
         splashes: &mut Vec<Splash>,
     ) -> f32 {
+        self.was = self.pose();
         self.age += dt;
         let water = |p: Vec3| terrain.block(p.floor().as_ivec3()).is_water();
         let was_afloat = self.floating(terrain);
@@ -270,11 +351,12 @@ impl Vehicle {
         self.land(water(self.position));
         let afloat = self.floating(terrain);
         if afloat && !was_afloat && sinking < -3.0 {
-            splashes.push(Splash::new(SplashKind::Plunge, self.position, self.yaw, -sinking / 8.0, terrain));
+            splashes.push(Splash::new(SplashKind::Plunge, self.position, -sinking / 8.0, terrain));
         }
 
         let before_speed = self.speed;
         self.propel(throttle, turn, top, afloat, dt, splashes, terrain);
+        let turn = if self.kind == Craft::Built && !steerable(self) { 0.0 } else { turn };
         self.steer(turn, afloat, dt, terrain);
 
         let before = self.position;
@@ -290,7 +372,7 @@ impl Vehicle {
                 self.speed = 0.0;
             } else if !self.collides(next, self.yaw, terrain) {
                 self.position = next;
-            } else if (self.grounded || afloat) && !self.collides(next + Vec3::Y * 1.02, self.yaw, terrain) {
+            } else if self.grounded && !afloat && !self.collides(next + Vec3::Y * 1.02, self.yaw, terrain) {
                 // Wheels and keels ride up a step of one block.
                 self.position = next + Vec3::Y * 1.02;
             } else {
@@ -386,7 +468,7 @@ impl Vehicle {
                         for (side, amount) in [-1.0, 1.0].into_iter().zip(self.oars) {
                             if amount > 0.0 {
                                 let blade = self.place(Vec3::new(0.35 * self.backing, 0.1, side * 1.45));
-                                splashes.push(Splash::new(SplashKind::Oar, blade, self.yaw, amount, terrain));
+                                splashes.push(Splash::new(SplashKind::Oar, blade, amount, terrain));
                             }
                         }
                     }
@@ -435,6 +517,24 @@ impl Vehicle {
         }
     }
 
+    /// Rocks a resting hull on whatever waves reach it. One under way would
+    /// only be shaken by its own.
+    pub fn ride(&mut self, waves: &Ripples, dt: f32) {
+        if !self.kind.is_boat() {
+            return;
+        }
+        let calm = (1.0 - self.speed.abs() / 2.0).max(0.0);
+        let at = |forward: f32, right: f32| {
+            let p = self.place(Vec3::new(forward, 0.0, right));
+            waves.height_at(p.x, p.z)
+        };
+        let (bow, stern, left, right) = (at(1.0, 0.0), at(-1.0, 0.0), at(0.0, -0.8), at(0.0, 0.8));
+        let ease = (dt * 4.0).min(1.0) * calm;
+        self.pitch += ((bow - stern) * 0.9).clamp(-0.12, 0.12) * ease;
+        self.roll += ((left - right) * 0.9).clamp(-0.12, 0.12) * ease;
+        self.rise += (bow + stern + left + right) * 1.5 * dt * calm;
+    }
+
     /// Bows up under way, leaning in the turns and rocking when still.
     fn lean(&mut self, gain: f32, afloat: bool, dt: f32) {
         let (mut pitch, mut roll) = (0.0, 0.0);
@@ -458,14 +558,14 @@ impl Vehicle {
         }
         self.wake = 0.0;
         if still {
-            splashes.push(Splash::new(SplashKind::Ring, self.position, self.yaw, half, terrain));
+            splashes.push(Splash::new(SplashKind::Ring, self.position, half, terrain));
             return;
         }
         let stern = self.place(Vec3::new(-self.speed.signum() * (half + 0.15), 0.1, 0.0));
         let strength = (self.speed.abs() / 7.0).min(1.5);
-        splashes.push(Splash::new(SplashKind::Wake, stern, self.yaw, strength, terrain));
+        splashes.push(Splash::new(SplashKind::Wake, stern, strength, terrain));
         if self.revs > 0.5 {
-            splashes.push(Splash::new(SplashKind::Churn, stern, self.yaw, self.revs, terrain));
+            splashes.push(Splash::new(SplashKind::Churn, stern, self.revs, terrain));
         }
     }
 

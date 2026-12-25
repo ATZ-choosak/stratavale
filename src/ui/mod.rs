@@ -7,6 +7,7 @@ pub mod font;
 mod hud;
 mod overlay;
 mod screens;
+mod trade;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -68,6 +69,8 @@ pub enum Screen {
     Achievements,
     /// What a cart or boat carries.
     Cargo,
+    /// A village stall or job board.
+    Trade,
     Dead,
 }
 
@@ -155,6 +158,11 @@ pub enum Action {
     Achievements,
     /// Creative: jump to the next season.
     NextSeason,
+    /// Buy what is in this place on a stall.
+    Buy(usize),
+    SellSlot(usize),
+    /// Hand in a job.
+    Deliver(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -270,6 +278,7 @@ pub fn draw(state: &UiState, width: u32, height: u32) -> Frame {
         }
         Screen::Inventory => c.inventory_screen(state),
         Screen::Cargo => c.cargo_screen(state),
+        Screen::Trade => c.trade_screen(state),
         Screen::Crafting => c.crafting_screen(state),
         Screen::Achievements => c.achievements_screen(state),
         Screen::Title => c.title_screen(state),
@@ -330,9 +339,20 @@ mod tests {
     fn menus_fit_on_screen_and_buttons_do_not_overlap() {
         use Screen::*;
         for (w, h) in [(640, 360), (1280, 720), (1920, 1080), (800, 900)] {
-            for screen in
-                [Title, Worlds, Create, Settings, Controls, Paused, Inventory, Crafting, Achievements, Cargo, Dead]
-            {
+            for screen in [
+                Title,
+                Worlds,
+                Create,
+                Settings,
+                Controls,
+                Paused,
+                Inventory,
+                Crafting,
+                Achievements,
+                Cargo,
+                Trade,
+                Dead,
+            ] {
                 for mode in [Mode::Survival, Mode::Creative] {
                     let f = frame(screen, mode, w, h);
                     for (i, (a, _)) in f.buttons.iter().enumerate() {

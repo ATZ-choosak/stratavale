@@ -68,7 +68,7 @@ impl Session {
         // Feeding aims at the bed or at what grows on it.
         let bed = if ground.crop().is_some() { hit.block - IVec3::Y } else { hit.block };
         let hungry = feed.is_some() && matches!(terrain.block(bed).soil(), Some((Feed::Nothing, _)));
-        let hoeing = block == Block::Hoe && matches!(ground, Block::Grass | Block::Dirt);
+        let hoeing = block == Block::Hoe && matches!(ground, Block::Grass | Block::DryGrass | Block::Dirt);
         let crop =
             block.planting().filter(|_| ground.crop().is_some() || ground.soil().is_some() || ground == Block::Dirt);
         if !hoeing && crop.is_none() && !hungry {

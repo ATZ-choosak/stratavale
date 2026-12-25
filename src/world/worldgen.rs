@@ -3,9 +3,16 @@
 //! Everything is a pure function of the seed and world coordinates, so chunks
 //! can be generated in any order on any thread and still line up.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+use glam::IVec3;
+
 use crate::noise::{Perlin, hash};
 use crate::world::block::Block;
+use crate::world::camp::{self, Camp};
 use crate::world::chunk::{Chunk, ChunkPos, HEIGHT, SEA_LEVEL, SIZE};
+use crate::world::village::{self, CELL, RADIUS, Village};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Biome {
@@ -16,6 +23,14 @@ pub enum Biome {
     Desert,
     Snowfield,
     Mountains,
+    // Worlds from terrain 4 on.
+    Taiga,
+    AutumnWood,
+    Meadow,
+    Savanna,
+    Jungle,
+    Swamp,
+    Badlands,
 }
 
 impl Biome {
@@ -28,6 +43,13 @@ impl Biome {
             Biome::Desert => "Desert",
             Biome::Snowfield => "Snowfield",
             Biome::Mountains => "Mountains",
+            Biome::Taiga => "Taiga",
+            Biome::AutumnWood => "Autumn wood",
+            Biome::Meadow => "Meadow",
+            Biome::Savanna => "Savanna",
+            Biome::Jungle => "Jungle",
+            Biome::Swamp => "Swamp",
+            Biome::Badlands => "Badlands",
         }
     }
 }
@@ -43,7 +65,7 @@ pub struct Column {
 }
 
 /// The terrain rules of new worlds. Saved worlds keep the ones they began with.
-pub const TERRAIN: u32 = 2;
+pub const TERRAIN: u32 = 4;
 /// Cold ground at least this high is a snowfield.
 const SNOWFIELD_HEIGHT: i32 = 66;
 /// Lava fills caves below this height.
@@ -65,6 +87,10 @@ pub struct WorldGen {
     tunnel_b: Perlin,
     cavern: Perlin,
     detail: Perlin,
+    /// Villages already looked for, by cell.
+    villages: Mutex<HashMap<(i32, i32), Option<Village>>>,
+    camps: Mutex<HashMap<(i32, i32), Option<Camp>>>,
+    spawn: OnceLock<(i32, i32)>,
 }
 
 fn smoothstep(lo: f64, hi: f64, x: f64) -> f64 {
@@ -92,7 +118,51 @@ impl WorldGen {
             tunnel_b: p(7),
             cavern: p(8),
             detail: p(9),
+            villages: Mutex::default(),
+            camps: Mutex::default(),
+            spawn: OnceLock::new(),
         }
+    }
+
+    /// The village in one cell of the map. Older worlds have none.
+    pub fn village_in(&self, cell: (i32, i32)) -> Option<Village> {
+        if self.version < 3 {
+            return None;
+        }
+        if let Some(&known) = self.villages.lock().unwrap().get(&cell) {
+            return known;
+        }
+        let found = village::find(self, self.seed, cell);
+        self.villages.lock().unwrap().insert(cell, found);
+        found
+    }
+
+    /// Villages in the cells that touch a square of `reach` around a column.
+    pub fn villages_around(&self, x: i32, z: i32, reach: i32) -> Vec<Village> {
+        let cells = |v: i32| (v - reach).div_euclid(CELL)..=(v + reach).div_euclid(CELL);
+        cells(z).flat_map(|cz| cells(x).map(move |cx| (cx, cz))).filter_map(|c| self.village_in(c)).collect()
+    }
+
+    /// The bandit camp in one cell of the map. Older worlds have none.
+    pub fn camp_in(&self, cell: (i32, i32)) -> Option<Camp> {
+        if self.version < 3 {
+            return None;
+        }
+        if let Some(&known) = self.camps.lock().unwrap().get(&cell) {
+            return known;
+        }
+        let spawn = *self.spawn.get_or_init(|| {
+            let (x, _, z) = self.find_spawn();
+            (x, z)
+        });
+        let found = camp::find(self, self.seed, cell, spawn);
+        self.camps.lock().unwrap().insert(cell, found);
+        found
+    }
+
+    pub fn camps_around(&self, x: i32, z: i32, reach: i32) -> Vec<Camp> {
+        let cells = |v: i32| (v - reach).div_euclid(CELL)..=(v + reach).div_euclid(CELL);
+        cells(z).flat_map(|cz| cells(x).map(move |cx| (cx, cz))).filter_map(|c| self.camp_in(c)).collect()
     }
 
     pub fn column(&self, x: i32, z: i32) -> Column {
@@ -154,7 +224,40 @@ impl WorldGen {
             Biome::Plains
         };
 
+        let lowland = matches!(biome, Biome::Plains | Biome::Forest | Biome::Desert);
+        let biome =
+            if self.version >= 4 && lowland { self.country(x, z, height, temperature, humidity) } else { biome };
+
         Column { height, biome, cold, snow_line }
+    }
+
+    pub(super) fn version(&self) -> u32 {
+        self.version
+    }
+
+    /// What grows on open ground of this warmth and damp.
+    fn country(&self, x: i32, z: i32, height: i32, temperature: f64, humidity: f64) -> Biome {
+        let patch = self.detail.noise2(x as f64 / 310.0 + 9.0, z as f64 / 310.0 - 4.0);
+        if temperature > 0.18 {
+            match humidity {
+                h if h < -0.25 => Biome::Badlands,
+                h if h < 0.02 => Biome::Desert,
+                h if h < 0.18 => Biome::Savanna,
+                _ => Biome::Jungle,
+            }
+        } else if temperature > 0.09 && humidity < 0.0 {
+            Biome::Savanna
+        } else if temperature < -0.07 && humidity > -0.1 {
+            Biome::Taiga
+        } else if humidity > 0.16 && height <= SEA_LEVEL + 5 {
+            Biome::Swamp
+        } else if humidity > 0.05 {
+            if patch > 0.12 { Biome::AutumnWood } else { Biome::Forest }
+        } else if patch < -0.15 || height >= SEA_LEVEL + 14 {
+            Biome::Meadow
+        } else {
+            Biome::Plains
+        }
     }
 
     /// Whether the cave system removes the rock at this position.
@@ -233,7 +336,19 @@ impl WorldGen {
                         Block::Dirt
                     }
                 }
-                Biome::Plains | Biome::Forest => {
+                Biome::Badlands => Block::RedSand,
+                Biome::Savanna => {
+                    if top {
+                        Block::DryGrass
+                    } else {
+                        Block::Dirt
+                    }
+                }
+                Biome::Swamp => {
+                    let bare = self.detail.noise2(x as f64 / 7.0, z as f64 / 7.0) > 0.2;
+                    if top && !bare { Block::Grass } else { Block::Dirt }
+                }
+                Biome::Plains | Biome::Forest | Biome::Taiga | Biome::AutumnWood | Biome::Meadow | Biome::Jungle => {
                     if top {
                         Block::Grass
                     } else {
@@ -244,6 +359,14 @@ impl WorldGen {
         }
         if col.biome == Biome::Desert && y > h - soil_depth - 6 {
             return Block::Sandstone;
+        }
+        // Badlands stand in bands of red and pale rock.
+        if col.biome == Biome::Badlands && y > h - 24 {
+            return match y.rem_euclid(7) {
+                0 | 1 => Block::Sandstone,
+                4 => Block::Gravel,
+                _ => Block::RedSand,
+            };
         }
 
         let deep_limit = 24 + (self.detail.noise2(x as f64 / 21.0, z as f64 / 21.0) * 8.0) as i32;
@@ -287,14 +410,33 @@ impl WorldGen {
             }
         }
 
-        self.plant(&mut chunk, pos);
+        let (mx, mz) = (ox + SIZE / 2, oz + SIZE / 2);
+        let villages = self.villages_around(mx, mz, SIZE + RADIUS);
+        let camps = self.camps_around(mx, mz, SIZE + camp::RADIUS);
+        self.plant(&mut chunk, pos, &villages, &camps);
         self.cover(&mut chunk, pos);
+        for village in &villages {
+            village::blueprint(self, village, &mut |p: IVec3, block| {
+                let (lx, lz) = (p.x - ox, p.z - oz);
+                if (0..SIZE).contains(&lx) && (0..SIZE).contains(&lz) && (1..HEIGHT).contains(&p.y) {
+                    chunk.set(lx, p.y, lz, block);
+                }
+            });
+        }
+        for camp in &camps {
+            camp::blueprint(self, camp, &mut |p: IVec3, block| {
+                let (lx, lz) = (p.x - ox, p.z - oz);
+                if (0..SIZE).contains(&lx) && (0..SIZE).contains(&lz) && (1..HEIGHT).contains(&p.y) {
+                    chunk.set(lx, p.y, lz, block);
+                }
+            });
+        }
         chunk
     }
 
     /// Places every plant whose shape touches this chunk, including plants
     /// rooted just outside it.
-    fn plant(&self, chunk: &mut Chunk, pos: ChunkPos) {
+    fn plant(&self, chunk: &mut Chunk, pos: ChunkPos, villages: &[Village], camps: &[Camp]) {
         let (ox, oz) = (pos.0 * SIZE, pos.1 * SIZE);
         let first_x = (ox - TREE_REACH).div_euclid(TREE_CELL);
         let last_x = (ox + SIZE - 1 + TREE_REACH).div_euclid(TREE_CELL);
@@ -306,7 +448,12 @@ impl WorldGen {
                 let r = hash(self.seed ^ 0x7EE5, cx, 0, cz);
                 let x = cx * TREE_CELL + (r % (TREE_CELL as u64 - 1)) as i32;
                 let z = cz * TREE_CELL + ((r >> 8) % (TREE_CELL as u64 - 1)) as i32;
-                self.plant_at(chunk, (ox, oz), x, z, r >> 16);
+                // Canopies would hang into the streets.
+                let built = villages.iter().any(|v| v.covers(x, z, TREE_REACH + 1))
+                    || camps.iter().any(|c| c.covers(x, z, TREE_REACH));
+                if !built {
+                    self.plant_at(chunk, (ox, oz), x, z, r >> 16);
+                }
             }
         }
     }
@@ -320,6 +467,13 @@ impl WorldGen {
             Biome::Desert => 10,
             Biome::Mountains => 9,
             Biome::Ocean | Biome::Beach => 0,
+            Biome::Taiga => 70,
+            Biome::AutumnWood => 68,
+            Biome::Meadow => 1,
+            Biome::Savanna => 9,
+            Biome::Jungle => 95,
+            Biome::Swamp => 34,
+            Biome::Badlands => 6,
         };
         if r % 100 >= chance {
             return;
@@ -331,7 +485,8 @@ impl WorldGen {
         let soil = self.layer_block(x, ground, z, col);
         let fits = match col.biome {
             Biome::Desert => soil == Block::Sand,
-            _ => matches!(soil, Block::Grass | Block::Snow),
+            Biome::Badlands => soil == Block::RedSand,
+            _ => matches!(soil, Block::Grass | Block::DryGrass | Block::Snow),
         };
         if !fits {
             return;
@@ -350,13 +505,67 @@ impl WorldGen {
         let variant = r >> 8;
 
         match col.biome {
-            Biome::Desert => {
+            Biome::Savanna => {
+                // A bare trunk under a flat crown.
+                let trunk = 4 + (variant % 2) as i32;
+                for (dy, radius) in [(trunk, 2_i32), (trunk + 1, 1)] {
+                    for dz in -radius..=radius {
+                        for dx in -radius..=radius {
+                            if dx.abs() + dz.abs() <= radius + 1 {
+                                put(x + dx, ground + dy, z + dz, Block::Leaves);
+                            }
+                        }
+                    }
+                }
+                for dy in 1..=trunk {
+                    put(x, ground + dy, z, Block::Wood);
+                }
+            }
+            Biome::Jungle => {
+                let trunk = 7 + (variant % 4) as i32;
+                for (dy, radius) in [(trunk - 4, 1_i32), (trunk - 1, 2), (trunk, 2), (trunk + 1, 1), (trunk + 2, 0)] {
+                    for dz in -radius..=radius {
+                        for dx in -radius..=radius {
+                            if !(radius == 2 && dx.abs() == 2 && dz.abs() == 2) {
+                                put(x + dx, ground + dy, z + dz, Block::Leaves);
+                            }
+                        }
+                    }
+                }
+                for dy in 1..=trunk {
+                    put(x, ground + dy, z, Block::Wood);
+                }
+            }
+            Biome::Swamp => {
+                // Low, wide and trailing.
+                let trunk = 3 + (variant % 2) as i32;
+                for dz in -2..=2_i32 {
+                    for dx in -2..=2_i32 {
+                        let rim = dx.abs().max(dz.abs()) == 2;
+                        if dx.abs() + dz.abs() < 4 {
+                            put(x + dx, ground + trunk, z + dz, Block::Leaves);
+                        }
+                        if !rim {
+                            put(x + dx, ground + trunk + 1, z + dz, Block::Leaves);
+                        } else if hash(self.seed, x + dx, 7, z + dz).is_multiple_of(2) && dx.abs() + dz.abs() < 4 {
+                            put(x + dx, ground + trunk - 1, z + dz, Block::Leaves);
+                        }
+                    }
+                }
+                for dy in 1..=trunk {
+                    put(x, ground + dy, z, Block::Wood);
+                }
+            }
+            Biome::Desert | Biome::Badlands => {
                 for dy in 1..=2 + (variant % 3) as i32 {
                     put(x, ground + dy, z, Block::Cactus);
                 }
             }
             // Cold lowland keeps its pines.
-            _ if col.cold || matches!(col.biome, Biome::Snowfield | Biome::Mountains) => {
+            _ if col.biome == Biome::Taiga
+                || col.biome != Biome::AutumnWood
+                    && (col.cold || matches!(col.biome, Biome::Snowfield | Biome::Mountains)) =>
+            {
                 let trunk = 6 + (variant % 3) as i32;
                 for dy in 2..=trunk + 1 {
                     let from_top = trunk + 1 - dy;
@@ -375,7 +584,8 @@ impl WorldGen {
             }
             _ => {
                 let trunk = 4 + (variant % 3) as i32;
-                let leaves = if variant.is_multiple_of(11) { Block::AmberLeaves } else { Block::Leaves };
+                let amber = col.biome == Biome::AutumnWood && !variant.is_multiple_of(5) || variant.is_multiple_of(11);
+                let leaves = if amber { Block::AmberLeaves } else { Block::Leaves };
                 for dy in trunk - 2..=trunk + 1 {
                     let radius: i32 = if dy >= trunk { 1 } else { 2 };
                     for dz in -radius..=radius {
@@ -404,10 +614,31 @@ impl WorldGen {
                     Biome::Plains => (160, 30),
                     Biome::Forest => (90, 14),
                     Biome::Mountains => (50, 10),
+                    Biome::Taiga => (50, 4),
+                    Biome::AutumnWood => (90, 10),
+                    Biome::Meadow => (220, 80),
+                    Biome::Savanna => (240, 3),
+                    Biome::Jungle => (320, 16),
+                    Biome::Swamp => (150, 6),
                     _ => continue,
                 };
                 let y = col.height;
-                if y + 1 >= HEIGHT || chunk.get(lx, y, lz) != Block::Grass || chunk.get(lx, y + 1, lz) != Block::Air {
+                // Pools lie where the ground all round would hold them.
+                if col.biome == Biome::Swamp
+                    && chunk.get(lx, y, lz).is_solid()
+                    && chunk.get(lx, y + 1, lz) == Block::Air
+                    && self.detail.noise2(x as f64 / 11.0 - 40.0, z as f64 / 11.0) > 0.12
+                    && [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                        .iter()
+                        .all(|&(dx, dz)| self.column(x + dx, z + dz).height >= y)
+                {
+                    chunk.set(lx, y, lz, Block::Water);
+                    continue;
+                }
+                if y + 1 >= HEIGHT
+                    || !matches!(chunk.get(lx, y, lz), Block::Grass | Block::DryGrass)
+                    || chunk.get(lx, y + 1, lz) != Block::Air
+                {
                     continue;
                 }
                 let roll = hash(self.seed ^ 0xF10A, x, 0, z) % 1000;
@@ -473,7 +704,7 @@ mod tests {
             }
         }
         println!("{counts:?}");
-        assert_eq!(counts.len(), 7, "{counts:?}");
+        assert_eq!(counts.len(), 14, "{counts:?}");
         assert!(counts.values().all(|&n| n > 200), "a biome is too rare: {counts:?}");
     }
 
@@ -531,7 +762,8 @@ mod tests {
                         for y in 1..HEIGHT - 1 {
                             let b = chunk.get(x, y + 1, z);
                             grass += (chunk.get(x, y, z) == Block::Grass) as u32;
-                            if b.is_plant() {
+                            // Village beds are sown by hand.
+                            if b.is_plant() && b.crop().is_none() {
                                 assert_eq!(chunk.get(x, y, z), Block::Grass);
                                 if b == Block::TallGrass {
                                     tufts += 1;
@@ -550,6 +782,39 @@ mod tests {
         }
         println!("grass {grass} tufts {tufts} flowers {flowers} best {best:?}");
         assert!(tufts > grass / 30 && flowers > 0, "{grass} {tufts} {flowers}");
+    }
+
+    #[test]
+    fn villages_stand_near_spawn_and_are_built() {
+        for seed in [1, 1337, 99999] {
+            let world = WorldGen::new(seed);
+            let (x, _, z) = world.find_spawn();
+            let found = world.villages_around(x, z, 600);
+            assert!(!found.is_empty(), "seed {seed}");
+            let v = found[0];
+            let board = v.centre + IVec3::new(village::BOARD.0, 1, village::BOARD.1);
+            let pos = (board.x.div_euclid(SIZE), board.z.div_euclid(SIZE));
+            let chunk = world.generate(pos);
+            assert_eq!(chunk.get(board.x.rem_euclid(SIZE), board.y, board.z.rem_euclid(SIZE)), Block::JobBoard);
+        }
+        assert!(WorldGen::with_version(1337, 2).villages_around(0, 0, 2000).is_empty());
+    }
+
+    #[test]
+    fn camps_stand_apart_from_colonies_and_hold_a_chest() {
+        for seed in [1, 1337, 99999] {
+            let world = WorldGen::new(seed);
+            let (x, _, z) = world.find_spawn();
+            let found = world.camps_around(x, z, 800);
+            assert!(!found.is_empty(), "seed {seed}");
+            let camp = found[0];
+            for v in world.villages_around(camp.centre.x, camp.centre.z, 100) {
+                assert!(!v.covers(camp.centre.x, camp.centre.z, camp::RADIUS), "seed {seed}");
+            }
+            let p = camp.loot();
+            let chunk = world.generate((p.x.div_euclid(SIZE), p.z.div_euclid(SIZE)));
+            assert_eq!(chunk.get(p.x.rem_euclid(SIZE), p.y, p.z.rem_euclid(SIZE)).base(), Block::Chest);
+        }
     }
 
     #[test]

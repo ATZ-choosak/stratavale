@@ -3,6 +3,9 @@
 use super::canvas::Canvas;
 use super::*;
 use crate::game::vehicles::Craft;
+use crate::game::{DOZE, NAP_FADE, NAP_WATCH};
+use crate::graphics::{fx, model};
+use glam::Vec3;
 
 impl Canvas {
     /// The block seen from above one corner, textured like the real thing,
@@ -19,6 +22,10 @@ impl Canvas {
                     self.quad([p(u, v), p(u + step, v), p(u + step, v + step), p(u, v + step)], [r, g, b, 255]);
                 }
             }
+            return;
+        }
+        if let Some(shape) = fx::shape_of(block) {
+            self.model_icon(x, y, size, &shape);
             return;
         }
         // Each face: its corner, the step across and down, its normal and shade.
@@ -40,6 +47,74 @@ impl Canvas {
                     self.quad([at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)], [r, g, b, 255]);
                 }
             }
+        }
+    }
+
+    /// A model seen from the same corner as the cube icons, sized to fit.
+    fn model_icon(&mut self, x: f32, y: f32, size: f32, shape: &[(&model::Part, Vec3)]) {
+        let library = model::get();
+        let flat = |p: Vec3| ((p.x - p.z) * 0.5, (p.x + p.z) * 0.25 - p.y * 0.5);
+        // Small pieces of each face with how near they are, to paint far to near.
+        let mut pieces = Vec::new();
+        for &(part, offset) in shape {
+            for face in &part.faces {
+                let normal = face.normal();
+                if normal.x + normal.y + normal.z <= 0.001 || face.corners.len() < 3 {
+                    continue;
+                }
+                let n = normal.abs();
+                let shade = (n.x * 0.54 + n.y + n.z * 0.74) / (n.x + n.y + n.z);
+                // Four corners are cut into the texels they show.
+                let square = face.corners.len() == 4;
+                let cells = |a: usize, b: usize| {
+                    let texels = (face.uv[b] - face.uv[a]).length().round() as usize;
+                    if square { texels.clamp(1, 16) } else { 1 }
+                };
+                let (across, down) = if square { (cells(0, 1), cells(1, 2)) } else { (1, 1) };
+                for j in 0..down {
+                    for i in 0..across {
+                        let spot = |i: f32, j: f32| {
+                            let (s, t) = (i / across as f32, j / down as f32);
+                            let c = &face.corners;
+                            let (top, bottom) = if square {
+                                (c[0].lerp(c[1], s), c[3].lerp(c[2], s))
+                            } else {
+                                (c[0].lerp(c[1], s), c[2].lerp(c[1], s))
+                            };
+                            top.lerp(bottom, t) + offset
+                        };
+                        let uv = if square {
+                            let (s, t) = ((i as f32 + 0.5) / across as f32, (j as f32 + 0.5) / down as f32);
+                            face.uv[0].lerp(face.uv[1], s).lerp(face.uv[3].lerp(face.uv[2], s), t)
+                        } else {
+                            (face.uv[0] + face.uv[1] + face.uv[2]) / 3.0
+                        };
+                        let at = (uv.y as u32 * library.width + uv.x as u32) as usize * 4;
+                        let Some(&[r, g, b, a]) = library.pixels.get(at..at + 4) else { continue };
+                        if a < 128 {
+                            continue;
+                        }
+                        let (i, j) = (i as f32, j as f32);
+                        let corners = [spot(i, j), spot(i + 1.0, j), spot(i + 1.0, j + 1.0), spot(i, j + 1.0)];
+                        let near: f32 = corners.iter().map(|p| p.x + p.y + p.z).sum();
+                        let color = [r, g, b].map(|c| (c as f32 * shade) as u8);
+                        pieces.push((near, corners.map(flat), color));
+                    }
+                }
+            }
+        }
+        pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut low, mut high) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+        for &(u, v) in pieces.iter().flat_map(|p| &p.1) {
+            low = (low.0.min(u), low.1.min(v));
+            high = (high.0.max(u), high.1.max(v));
+        }
+        let scale = size / (high.0 - low.0).max(high.1 - low.1).max(0.01);
+        let middle = ((low.0 + high.0) / 2.0, (low.1 + high.1) / 2.0);
+        for (_, corners, [r, g, b]) in pieces {
+            let corners = corners
+                .map(|(u, v)| (x + size / 2.0 + (u - middle.0) * scale, y + size / 2.0 + (v - middle.1) * scale));
+            self.quad(corners, [r, g, b, 255]);
         }
     }
 
@@ -101,6 +176,13 @@ impl Canvas {
         let u = self.unit;
         let session = state.session;
         let survival = session.mode == Mode::Survival;
+        // Eyes opening after a night asleep.
+        let asleep = session.nap.map_or(0.0, |n| ((n.age - NAP_WATCH) / NAP_FADE).clamp(0.0, 1.0));
+        let dim = asleep.max(session.doze / DOZE);
+        if dim > 0.0 {
+            let dark = (dim * 255.0) as u8;
+            self.rect(Rect { x: 0.0, y: 0.0, w: self.width, h: self.height }, [6, 6, 14, dark]);
+        }
         let y = self.height - 30.0 * u;
         let width = 9.0 * 24.0 * u + 8.0 * 3.0 * u;
         let left = ((self.width - width) / 2.0).round();

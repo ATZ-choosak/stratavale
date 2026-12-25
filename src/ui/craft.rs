@@ -62,26 +62,33 @@ impl Canvas {
         self.window(panel);
         self.centered(top + 9.0 * u, u, "FIELD MANUAL", WHITE);
 
-        for (i, category) in Category::ALL.into_iter().enumerate() {
-            let r = Rect { x: left + (10.0 + i as f32 * 54.0) * u, y: top + 22.0 * u, w: 51.0 * u, h: 16.0 * u };
+        // Each tab as wide as its name needs.
+        let mut along = 8.0;
+        for category in Category::ALL {
+            let wide = category.name().len() as f32 * 6.0 + 8.0;
+            let r = Rect { x: left + along * u, y: top + 22.0 * u, w: wide * u, h: 16.0 * u };
+            along += wide + 2.0;
             self.button(r, category.name(), Action::CraftTab(category));
             if category == view.category {
                 self.rect(Rect { y: r.y + r.h, h: 2.0 * u, ..r }, ACCENT);
             }
         }
-        let filter = Rect { x: left + 280.0 * u, y: top + 22.0 * u, w: 100.0 * u, h: 16.0 * u };
+        let filter = Rect { x: left + 316.0 * u, y: top + 22.0 * u, w: 66.0 * u, h: 16.0 * u };
         self.button(filter, if view.ready_only { "Ready only" } else { "Show all" }, Action::CraftReady);
 
         let listed = RECIPES
             .iter()
             .enumerate()
             .filter(|(_, r)| r.category == view.category && (!view.ready_only || ready(r, session)));
-        for (n, (index, recipe)) in listed.enumerate() {
+        // A long list is set closer, to stay clear of the work below it.
+        let listed: Vec<_> = listed.collect();
+        let (across, step) = if listed.len() > 12 { (6, 21.5) } else { (4, 32.0) };
+        for (n, (index, recipe)) in listed.into_iter().enumerate() {
             let r = Rect {
-                x: left + (10.0 + (n % 4) as f32 * 32.0) * u,
-                y: top + (48.0 + (n / 4) as f32 * 32.0) * u,
-                w: 28.0 * u,
-                h: 28.0 * u,
+                x: left + (10.0 + (n % across) as f32 * step) * u,
+                y: top + (48.0 + (n / across) as f32 * step) * u,
+                w: (step - if across == 4 { 4.0 } else { 1.5 }) * u,
+                h: (step - if across == 4 { 4.0 } else { 1.5 }) * u,
             };
             self.slot(r, Some((recipe.out, None)), index == view.selected);
             if ready(recipe, session) {
@@ -187,18 +194,18 @@ impl Canvas {
         for (i, achievement) in ACHIEVEMENTS.iter().enumerate() {
             let rows = ACHIEVEMENTS.len().div_ceil(2);
             let x = (self.width / 2.0 + if i < rows { -214.0 } else { 4.0 } * u).round();
-            let y = (42.0 + (i % rows) as f32 * 37.0) * u;
+            let y = (40.0 + (i % rows) as f32 * 32.0) * u;
             let got = progress.has(i);
-            self.plate(Rect { x, y, w: 210.0 * u, h: 33.0 * u }, PANEL, if got { ACCENT } else { EDGE });
+            self.plate(Rect { x, y, w: 210.0 * u, h: 29.0 * u }, PANEL, if got { ACCENT } else { EDGE });
             self.rect(
-                Rect { x: x + 6.0 * u, y: y + 11.0 * u, w: 12.0 * u, h: 12.0 * u },
+                Rect { x: x + 6.0 * u, y: y + 9.0 * u, w: 12.0 * u, h: 12.0 * u },
                 if got { ACCENT } else { SLOT },
             );
             let secret = achievement.hidden && !got;
             let name = if secret { "???" } else { achievement.name };
             let text = if secret { "Hidden until earned" } else { achievement.text };
-            self.text(x + 26.0 * u, y + 7.0 * u, u, name, if got { WHITE } else { DIM });
-            self.text(x + 26.0 * u, y + 20.0 * u, u, text, DIM);
+            self.text(x + 26.0 * u, y + 5.0 * u, u, name, if got { WHITE } else { DIM });
+            self.text(x + 26.0 * u, y + 17.0 * u, u, text, DIM);
         }
         let back = Rect { x: (self.width / 2.0 - 60.0 * u).round(), y: 306.0 * u, w: 120.0 * u, h: 20.0 * u };
         self.button(back, "Back", Action::Back);

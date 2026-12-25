@@ -27,7 +27,9 @@ impl App {
             Screen::Create => self.set_screen(Screen::Worlds),
             Screen::Settings => self.set_screen(self.settings_return),
             Screen::Controls => self.set_screen(Screen::Settings),
-            Screen::Paused | Screen::Inventory | Screen::Crafting | Screen::Cargo => self.set_screen(Screen::Playing),
+            Screen::Paused | Screen::Inventory | Screen::Crafting | Screen::Cargo | Screen::Trade => {
+                self.set_screen(Screen::Playing)
+            }
             Screen::Achievements => self.set_screen(Screen::Paused),
             Screen::Playing => self.set_screen(Screen::Paused),
             Screen::Title | Screen::Dead => {}
@@ -108,7 +110,7 @@ impl App {
             }
             Action::SaveAndQuit => self.leave_world(),
             Action::Respawn => {
-                self.session.respawn(self.spawn);
+                self.session.respawn(self.session.waking(self.spawn));
                 self.placed = false;
                 self.set_screen(Screen::Playing);
             }
@@ -141,6 +143,15 @@ impl App {
                 self.command(Deed::Pin(next));
             }
             Action::Achievements => self.set_screen(Screen::Achievements),
+            Action::Buy(index) => {
+                self.command(Deed::Buy(index));
+            }
+            Action::SellSlot(slot) => {
+                self.command(Deed::Sell(slot));
+            }
+            Action::Deliver(index) => {
+                self.command(Deed::Deliver(index));
+            }
             Action::NextSeason => self.environment.skip_season(),
         }
     }
@@ -254,7 +265,9 @@ impl App {
                 Some(Bind::View) => self.perspective = self.perspective.next(),
                 Some(Bind::Inventory) => match self.screen {
                     Screen::Playing => self.set_screen(Screen::Inventory),
-                    Screen::Inventory | Screen::Crafting | Screen::Cargo => self.set_screen(Screen::Playing),
+                    Screen::Inventory | Screen::Crafting | Screen::Cargo | Screen::Trade => {
+                        self.set_screen(Screen::Playing)
+                    }
                     _ => {}
                 },
                 Some(Bind::Craft) => match self.screen {

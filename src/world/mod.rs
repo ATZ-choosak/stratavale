@@ -1,11 +1,13 @@
 //! Keeps the chunks around the player loaded, doing the heavy work on threads.
 
 pub mod block;
+pub mod camp;
 pub mod chunk;
 pub mod crops;
 pub mod fluid;
 pub mod mesher;
 pub mod shapes;
+pub mod village;
 pub mod worldgen;
 
 use std::collections::{HashMap, HashSet};

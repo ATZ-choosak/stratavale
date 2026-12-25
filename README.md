@@ -49,7 +49,8 @@ where every key can be changed. A volume of 0 turns that sound off.
 
 ## Modes
 
-- **Creative:** every block, never runs out, breaks instantly, flying, no damage.
+- **Creative:** every block, never runs out, breaks instantly and leaves nothing
+  lying about, flying, no damage.
   The catalogue is sorted into tabs: Blocks, Nature, Food, Gear and Parts.
 - **Survival:** start with an empty bucket. Broken blocks drop on the ground;
   walk close to pick them up. Placing uses them up.
@@ -60,6 +61,9 @@ You can switch mode from the pause menu.
 
 ## World
 
+- Fourteen kinds of country: ocean, beach, plains, meadow, forest, autumn wood,
+  taiga, jungle, swamp, savanna, desert, badlands, snowfield and mountains.
+  Only worlds made from 2.3 on have the newer ones; saved worlds keep their land.
 - A full day and night takes 10 minutes, with sun, stars, shadows and a moon
   that goes through its phases over 8 days.
 - Snow keeps falling in snowy country, which lies in cold regions and on high
@@ -135,6 +139,86 @@ less, and creeping (Left Shift) or standing still lets you get close.
 - **Hides:** deer, cows and bears leave them. Four and a rope make a fur coat,
   warmer than the cotton one.
 
+## Colonies and trade
+
+Walled colonies stand on level ground, one at most in every 192 blocks or so.
+Each has a square, seven shops, four living quarters with beds and a job board,
+and is one of three trades: farmers (thatch, a rail fence and a windmill), fishers
+(boardwalks, blue tile and a lighthouse) or miners (stone walls, rusted roofs
+and a smokestack). On open ground it is built as its trade builds; in hill
+country it is cut stone under slate, in desert and badlands pale flat-roofed
+houses, and in woodland a log palisade with roofs of thatch and boughs. **Only worlds made from
+2.3 on have them.** Arriving in a world you hear which way the nearest one lies;
+the pause menu always says.
+
+| Shop | Sells |
+| --- | --- |
+| Seed seller | Seed and produce to plant |
+| Greengrocer | Vegetables and food |
+| Armourer | Bows, muskets, shot and coats |
+| Outfitter | Picks, axes and other gear |
+| Engineer | Lifts, engines, wheels, seats and vehicle parts |
+| Builder | Walls, roofs, doors and lamps |
+| Broker | Nothing: buys anything at the full price |
+
+- **Shops:** right click the keeper. Click goods to buy a bundle, or a stack in
+  your backpack to sell up to ten of it. A shop pays the full price for what it
+  deals in and less for the rest.
+- **Prices:** a colony pays little for what it has plenty of and well for what
+  comes from elsewhere. Selling a lot of one thing brings its price down for a
+  few days. Seed is cheap in its growing season.
+- **Job board:** three requests a day, paid better than the shops pay.
+- **Neighbours:** right click one to hear of another colony. At night everyone
+  walks home, opening doors and shutting them behind them, and sleeps. The
+  shops are shut until morning.
+
+Coins are only a number; they take no room. There is no reputation or bounty
+yet, so nobody minds what you take or break.
+
+## Bandit camps
+
+Rough stockades with tents, a lookout and a loot chest, well away from colonies
+and from where you first wake. **Only worlds made from 2.3 on have them.**
+
+- Three bandits come at you with knives and two shoot bows, one from the
+  lookout. They see far; crouch to get close. They give up if you run well away.
+- Fight with your hands, a bow or a musket. Each leaves an arrow and some meat.
+- The chest opens only once the whole camp is down: iron, powder, shot, arrows,
+  coins and either a musket or a copper engine. A cleared camp stays empty.
+- A colony's job board offers 120 coins for the nearest camp and says which way
+  it lies.
+- Left alone, they stroll about their camp.
+- In creative they do not attack, and the chest is open.
+
+### Raids
+
+About one dusk in three, four raiders set out against your home (the bed, if
+you are within 80 blocks of it) or else a colony you are near.
+
+- At home they take up to three stacks from the chests round the bed and run.
+  Beat all of them before they get away to have it back.
+- At a colony the shops shut until the next day if raiders get in. Drive them
+  off first and the colony gives you 60 coins.
+
+## Bed
+
+3 planks and 3 cotton at a workbench, or buy one from a builder. Right click it
+to make it home: you wake there after dying. When it is dark and no bandits are
+about, the same click lies you down: you watch the sleeper a moment, the screen
+darkens and it is morning. Breaking the bed forgets the home.
+
+## Building blocks
+
+The Decor tab in creative and the Build tab of the recipe book hold walls
+(brick, stone brick, slate, plaster, timber frame, concrete, plates), roofs
+(clay and blue tile, thatch, tin, solar panels), crates, barrels, lanterns,
+pipes, paving and **doors** (right click to open and shut; a shut door blocks
+only the side of its cell the plank stands on).
+
+Chests, doors, beds and machine parts face by the way you are looking when you
+set them down: a seat or an engine faces the way you do, a chest turns its front
+to you.
+
 ## Carts, boats and machines
 
 Make an assembly bench (20 planks and 4 iron ingots at a workbench) to build
@@ -152,7 +236,8 @@ them beside it.
   engine burns coal from the hold or your pack (one lump lasts 45 seconds; free
   in creative).
 
-Hulls bob and lean on the water and leave a wake behind.
+Hulls bob and lean on the water. Near you the water is simulated: hulls, oars
+and screws raise waves that travel, bounce off banks and rock other boats.
 
 W and S drive, A and D steer, and Shift gets off. Shift and right click opens
 the hold (27 slots on a cart, 18 on a boat). A long fall cracks a vehicle: right
@@ -161,27 +246,34 @@ Vehicles and their loads are saved with the world.
 
 ### Building your own
 
-1. Put down a **build lift** (4 planks and 3 iron ingots at a workbench).
-2. Build on top of it, keeping clear of the ground: any solid blocks, plus a
-   **driver seat** (required), **engines**, **drive wheels** and **propellers**.
-   All of them are in the Build tab in creative.
-3. Stand so you face the way its front should be, and right click the lift. The
-   structure comes loose as one machine (at most 256 blocks, 8 out from the
-   lift).
-4. Right click the machine to take the seat. To change it, right click an empty
-   lift near it and it is set back down as blocks.
+1. Put down a **build lift** (4 planks and 3 iron ingots at a workbench). With an
+   empty hand or the wrench, right click raises it a block (up to 4) and Shift +
+   right click lowers it, with everything on it.
+2. Build on top of it: a deck, a **driver seat** (required, and its arrow is the
+   front), **engines**, **drive wheels** (arrow along the front to roll),
+   **steering pivots** beside the wheels that steer, **propellers** and
+   **passenger seats**.
+3. Take the **wrench**. Click an engine, then each wheel or propeller it drives.
+   Click the driver seat, then each pivot. Orange lines show the couplings;
+   clicking a coupled part again undoes it.
+4. Break the lift. The structure becomes one machine (at most 256 blocks, 8 out
+   from the lift) and drops to the ground.
+5. Right click the driver seat to drive. Right click a passenger seat to ride;
+   Shift + right click one to seat the nearest animal, or let it off.
+6. To change it, set a lift near and right click it with nothing on it: the
+   machine comes back as blocks, couplings and all.
 
-Wheels on the lowest layer roll it on land; a propeller under water drives it as
-a boat. Both need an engine and coal to get anywhere. More engines go faster and
-heavier builds slower. Wood floats and stone sinks, so build hulls of planks.
-Machines turn as a whole: there are no hinges or moving joints, you cannot stand
-on them while they move, and they take no damage.
+An engine only works when coupled, and a machine only turns with a coupled pivot
+(or a coupled propeller). Wheels roll it on land; a propeller under water drives
+it as a boat. Engines burn coal. **Copper** and **iron** engines are upgrades:
+stronger, and they raise the top speed. More engines go faster, heavier builds
+slower. Wood floats and stone sinks, so build hulls of planks. You cannot stand
+on a machine while it moves, and it takes no damage.
 
-(Shift and right click places a block against a lift instead of using it.)
-
-Parts: an engine is 4 iron and 2 copper ingots at an anvil, a propeller 3 copper
-ingots at an anvil, a drive wheel 4 planks and 1 iron ingot at a workbench, and a
-driver seat 4 planks at a workbench.
+Parts, at a workbench or anvil: wrench 2 iron ingots; steering pivot 2 iron and 2
+planks; passenger seat 3 planks and 1 cotton; engine 4 iron and 2 copper ingots;
+copper engine an engine and 4 copper; iron engine a copper engine and 5 iron;
+propeller 3 copper; drive wheel 4 planks and 1 iron; driver seat 4 planks.
 
 ## Speed
 
@@ -279,8 +371,8 @@ cargo run --release -- --sounds sounds-preview
 
 ## Not yet included
 
-Villages, beds, tool wear, multiplayer and wall
-torches. Animals and dropped items are not
+Colonists, village reputation and bounties,
+bandits, beds, tool wear, multiplayer and wall torches. Animals and dropped items are not
 saved.
 
 ## Code

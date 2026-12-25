@@ -258,6 +258,10 @@ impl App {
     }
 
     fn set_screen(&mut self, screen: Screen) {
+        // Lets a chest drop its lid.
+        if self.screen == Screen::Cargo && screen != Screen::Cargo {
+            self.session.hold_open = None;
+        }
         self.screen = screen;
         // Keys and buttons held on the old screen must not carry over.
         self.input = Input::default();

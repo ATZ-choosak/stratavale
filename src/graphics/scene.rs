@@ -4,7 +4,7 @@ use glam::{IVec3, Vec3};
 
 use crate::game::mobs::{Kind, Mob};
 use crate::game::sky::{Environment, SkyState, Weather};
-use crate::game::{DRAW_SECONDS, Mode, RELOAD_SECONDS, Session};
+use crate::game::{DRAW_SECONDS, Mode, Nap, RELOAD_SECONDS, Session};
 use crate::graphics::fx::{self, Debris, Fall, FxVertex};
 use crate::graphics::models;
 use crate::graphics::renderer::View;
@@ -34,6 +34,23 @@ impl Perspective {
             Perspective::Front => Perspective::First,
         }
     }
+}
+
+/// The view of a sleeper: from whichever side of the bed is the more open,
+/// drifting a little closer.
+fn bedside(world: &World, nap: Nap) -> (Vec3, Vec3) {
+    let ahead = nap.ahead.as_vec3();
+    // Above the bed, which is itself solid.
+    let middle = nap.foot.as_vec3() + Vec3::new(0.5, 1.3, 0.5) + ahead * 0.5;
+    let side = Vec3::new(-ahead.z, 0.0, ahead.x);
+    let eye = [-ahead, -side, side]
+        .map(|toward| pull_back(world, middle, (toward * 0.85 - ahead * 0.25 + Vec3::Y * 0.6).normalize()))
+        .into_iter()
+        // Rounded, so that in the open the side wins.
+        .max_by_key(|eye| (eye.distance(middle) * 5.0).round() as i32)
+        .unwrap_or(middle + Vec3::Y);
+    let eye = eye.lerp(middle, (nap.age * 0.05).min(0.2));
+    (eye, (middle - Vec3::Y * 0.6 - eye).normalize_or(Vec3::NEG_Y))
 }
 
 /// Moves the camera back from the head, stopping short of walls.
@@ -120,6 +137,9 @@ fn shelter(world: &World, x: i32, z: i32) -> f32 {
 pub fn compose(input: Inputs) -> Scene {
     let Inputs { world, session, environment, debris, settings, time, headlamp, perspective, camera, .. } = input;
     let (flare, flurry) = (input.flare, input.flurry);
+    // Asleep, the camera leaves the head to look on from beside the bed.
+    let bedside = session.nap.filter(|_| camera.is_none()).map(|nap| bedside(world, nap));
+    let camera = camera.or(bedside);
     let first_person = perspective == Perspective::First;
     let mut sky = environment.sky();
     // Snowy country has a pale, hazy sky even between snowfalls.
@@ -176,6 +196,9 @@ pub fn compose(input: Inputs) -> Scene {
             fx::crack(&mut effects, cell, progress);
         }
     }
+    if session.inventory.selected_block() == Some(Block::Wrench) {
+        fx::couplings(&mut effects, &session.links, session.wiring, time);
+    }
     debris.append(&mut effects, open_air);
     let snowing = environment.weather == Weather::Snow;
     let pour = fx::Downpour {
@@ -187,7 +210,7 @@ pub fn compose(input: Inputs) -> Scene {
     fx::precipitation(&mut effects, eye, time, pour, open_air, |x, z| {
         let column = world.generator.column(x, z);
         let fall = match column.biome {
-            Biome::Desert => Fall::Nothing,
+            Biome::Desert | Biome::Badlands => Fall::Nothing,
             _ if snowing => Fall::Snow,
             Biome::Snowfield => Fall::Snow,
             Biome::Mountains if column.height >= column.snow_line => Fall::Snow,
@@ -239,20 +262,35 @@ pub fn compose(input: Inputs) -> Scene {
     }
 
     let mut entities = Vec::new();
-    for mob in &session.mobs.list {
-        // Dimmer where something solid is overhead.
-        let at = mob.position.floor().as_ivec3();
+    // Lit by the sky, or by whatever lamp is nearer.
+    let lit = |position: Vec3, sky: Vec3| {
+        let at = position.floor().as_ivec3();
         let covered = (at.y + 2..HEIGHT).any(|y| world.block(IVec3::new(at.x, y, at.z)).is_opaque());
-        let light = if covered { open_air * 0.45 } else { open_air };
-        models::mob(&mut entities, mob, light, time);
+        let daylight = if covered { sky * 0.45 } else { sky };
+        daylight.max(Vec3::splat(0.18)).max(lamps(world, at + IVec3::Y))
+    };
+    for mob in &session.mobs.list {
+        models::mob(&mut entities, mob, lit(mob.position, open_air), time);
     }
 
+    for person in &session.folk.list {
+        models::villager(&mut entities, person, lit(person.position, open_air));
+    }
+    for lid in &session.lids {
+        fx::chest_lid(&mut entities, lid.at.as_vec3(), lid.quarter, lid.lift, lit(lid.at.as_vec3(), open_air));
+    }
+    for bandit in &session.bandits.list {
+        models::bandit(&mut entities, bandit, lit(bandit.position, open_air));
+    }
     for (i, v) in session.vehicles.iter().enumerate() {
-        let at = v.position.floor().as_ivec3();
-        let covered = (at.y + 2..HEIGHT).any(|y| world.block(IVec3::new(at.x, y, at.z)).is_opaque());
-        let light = if covered { open_air * 0.45 } else { open_air };
+        let light = lit(v.position, open_air);
         let ridden = session.riding == Some(i);
-        fx::vehicle(&mut entities, v, ridden, light.max(Vec3::splat(0.18)));
+        fx::vehicle(&mut entities, v, ridden, light);
+        for &(seat, kind) in &v.riders {
+            let mut rider = Mob::new(kind, v.part_point(usize::from(seat)) - Vec3::Y * 0.35);
+            rider.yaw = v.yaw;
+            models::mob(&mut entities, &rider, light, time);
+        }
         if v.ox {
             // The cow walks between the shafts as the wheels turn.
             let mut cow = Mob::new(Kind::Cow, v.position + v.forward() * 1.8);
@@ -263,7 +301,7 @@ pub fn compose(input: Inputs) -> Scene {
             models::mob(&mut entities, &cow, light, time);
         }
     }
-    for arrow in &session.arrows {
+    for arrow in session.arrows.iter().chain(&session.bandits.arrows) {
         // Not while it is still at the eye.
         if arrow.age > 0.03 {
             fx::arrow(&mut entities, arrow.position, arrow.velocity, open_air.max(Vec3::splat(0.25)));
@@ -272,7 +310,10 @@ pub fn compose(input: Inputs) -> Scene {
     for drop in &session.drops.list {
         fx::dropped(&mut entities, drop, open_air.max(Vec3::splat(0.25)));
     }
-    if camera.is_none() && !first_person {
+    if let Some(nap) = session.nap {
+        let light = lit(nap.foot.as_vec3(), open_air);
+        models::sleeper(&mut entities, nap.foot, nap.ahead.as_vec3(), light);
+    } else if camera.is_none() && !first_person {
         let figure = models::Figure {
             position: player.position,
             yaw: player.yaw,
@@ -295,4 +336,34 @@ pub fn compose(input: Inputs) -> Scene {
     }
 
     Scene { view, sky, outline, fx: effects, hand, entities }
+}
+
+/// The warm light that lamps, torches and lava cast on whoever stands at
+/// `at`. A wall between shades it.
+fn lamps(world: &World, at: IVec3) -> Vec3 {
+    const REACH: i32 = 7;
+    let mut best = 0.0_f32;
+    for y in -3..=4 {
+        for z in -REACH..=REACH {
+            for x in -REACH..=REACH {
+                let p = at + IVec3::new(x, y, z);
+                let level = world.block(p).emission() as i32 - (x.abs() + y.abs() + z.abs());
+                let level = level as f32 / 12.0;
+                if level <= best {
+                    continue;
+                }
+                let way = (p - at).as_vec3();
+                let steps = (way.length() * 2.0) as i32;
+                let shaded = (1..steps).any(|i| {
+                    let between = at.as_vec3() + Vec3::splat(0.5) + way * (i as f32 / steps as f32);
+                    let cell = between.floor().as_ivec3();
+                    cell != p && world.block(cell).is_opaque()
+                });
+                if !shaded {
+                    best = level;
+                }
+            }
+        }
+    }
+    Vec3::new(1.0, 0.82, 0.6) * best.min(1.0)
 }

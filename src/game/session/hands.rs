@@ -1,5 +1,7 @@
 //! What the player does with the two mouse buttons.
 
+use super::comforts;
+use super::raids;
 use super::*;
 
 impl Session {
@@ -35,7 +37,19 @@ impl Session {
         let wall = self
             .target(terrain)
             .and_then(|h| mobs::ray_box(eye, look, h.block.as_vec3(), h.block.as_vec3() + Vec3::ONE));
-        if let Some((index, distance)) = self.mobs.raycast(eye, look, REACH)
+        let animal = self.mobs.raycast(eye, look, REACH);
+        if let Some((index, distance)) = self.bandits.raycast(eye, look, REACH)
+            && wall.is_none_or(|w| distance < w)
+            && animal.is_none_or(|(_, d)| distance < d)
+        {
+            self.mining = None;
+            if self.attack_wait <= 0.0 {
+                self.attack_wait = STRIKE;
+                self.wound_bandit(index, 5.0);
+            }
+            return;
+        }
+        if let Some((index, distance)) = animal
             && wall.is_none_or(|w| distance < w)
         {
             self.mining = None;
@@ -85,8 +99,14 @@ impl Session {
     pub(super) fn remove(&mut self, p: IVec3, terrain: &mut impl Terrain) -> bool {
         let block = terrain.block(p);
         // What is inside would be lost with it.
-        if block == Block::Chest && !self.clear_chest(p) {
+        if block.base() == Block::Chest && !self.clear_chest(p) {
             self.say("Empty the chest first".into());
+            return false;
+        }
+        if block.base() == Block::Chest
+            && Self::camp_of_chest(p, terrain).is_some_and(|c| !self.camp_is(c.cell, raids::LOOTED))
+        {
+            self.say("Open it before breaking it".into());
             return false;
         }
         // Picking a ripe plant that fruits again leaves it standing.
@@ -95,17 +115,39 @@ impl Session {
         let left = again.map_or(Block::Air, |(crop, _)| crop.block(1));
         // Fish meal in the bed gives one more.
         let rich = matches!(terrain.block(p - IVec3::Y).soil(), Some((Feed::Rich, _)));
+        if matches!(block, Block::BuildLift | Block::LiftPost) {
+            return self.break_lift(p, terrain);
+        }
         if !terrain.set_block(p, left) {
             return false;
         }
+        self.links.retain(|&(a, b)| a != p && b != p);
         if rich && let Some((crop, _)) = block.crop().filter(|&(_, stage)| stage + 1 == STAGES) {
             self.drops.spawn(p, crop.produce());
         }
         self.broken.push((p, block));
         self.cues.push((Cue::Break(block), Some(p.as_vec3() + Vec3::splat(0.5))));
         // Without a good enough pick, rock just crumbles.
-        if self.mode != Mode::Survival || self.pick_tier() >= block.required_pick() {
+        if self.pick_tier() >= block.required_pick() {
             self.leave(p, block);
+        }
+        // Both halves of a bed go together.
+        if let Some((quarter, head)) = block.bed_state() {
+            let other = if head { p - comforts::ahead(quarter) } else { p + comforts::ahead(quarter) };
+            if terrain.block(other).bed_state().is_some() {
+                terrain.set_block(other, Block::Air);
+            }
+            if self.home == Some(if head { other } else { p }) {
+                self.home = None;
+                self.say("Your bed is gone".into());
+            }
+        }
+        // The other half of a door goes with it.
+        if let Some((.., top)) = block.door_state() {
+            let other = if top { p - IVec3::Y } else { p + IVec3::Y };
+            if terrain.block(other).door_state().is_some() {
+                terrain.set_block(other, Block::Air);
+            }
         }
         // A plant or torch goes with the block it stood on.
         let above = terrain.block(p + IVec3::Y);
@@ -117,8 +159,11 @@ impl Session {
         true
     }
 
-    /// Drops what comes out of a broken block.
+    /// Drops what comes out of a broken block. In creative nothing does.
     pub(super) fn leave(&mut self, p: IVec3, block: Block) {
+        if self.mode != Mode::Survival {
+            return;
+        }
         let roll = noise::hash(p.x as u64, p.z, p.y, 23);
         if let Some((crop, stage)) = block.crop() {
             let ripe = stage + 1 == STAGES;
@@ -133,14 +178,14 @@ impl Session {
             return;
         }
         // Wild seed hides in the grass.
-        if block == Block::TallGrass && self.mode == Mode::Survival && roll.is_multiple_of(5) {
+        if block == Block::TallGrass && roll.is_multiple_of(5) {
             // Mostly of the season, now and then a keepsake for another.
             let season = self.air.season();
             let now: Vec<Crop> = Crop::ALL.iter().copied().filter(|c| c.grows_in(season)).collect();
             let from: &[Crop] = if (roll / 5).is_multiple_of(5) { Crop::ALL } else { &now };
             self.drops.spawn(p, from[(roll / 25) as usize % from.len()].produce());
         }
-        self.drops.spawn(p, if block.soil().is_some() { Block::Dirt } else { block });
+        self.drops.spawn(p, if block.soil().is_some() { Block::Dirt } else { block.base() });
     }
 
     pub(super) fn launch(&mut self, block: Block) {
@@ -234,6 +279,65 @@ impl Session {
         true
     }
 
+    /// Where the held block would go and which way it would face, if it can
+    /// go there at all.
+    fn planned(&self, terrain: &impl Terrain) -> Option<(IVec3, Block)> {
+        let held = self.inventory.selected_block().filter(|b| !b.is_item())?;
+        let hit = self.target(terrain)?;
+        // Building onto a plant replaces it.
+        let spot = if terrain.block(hit.block).is_plant() { hit.block } else { hit.before };
+        let block = held.turned(self.facing_of(held));
+        let free = |p: IVec3| {
+            let there = terrain.block(p);
+            let open = there == Block::Air || there.is_liquid() || there.needs_support();
+            open && p.y < HEIGHT && !(block.is_solid() && self.player.overlaps(p))
+        };
+        if block.needs_support()
+            && (terrain.block(spot).is_liquid() || !supported(block, terrain.block(spot - IVec3::Y)))
+        {
+            return None;
+        }
+        // A bed needs a floor under both ends.
+        if let Some((quarter, _)) = block.bed_state() {
+            let head = spot + comforts::ahead(quarter);
+            let floor = |p: IVec3| terrain.block(p - IVec3::Y).is_solid();
+            if !free(head) || !floor(spot) || !floor(head) {
+                return None;
+            }
+        }
+        // A door needs a floor under it and headroom.
+        let door = block.door_state().is_some();
+        if door && (!free(spot + IVec3::Y) || !terrain.block(spot - IVec3::Y).is_solid()) {
+            return None;
+        }
+        free(spot).then_some((spot, block))
+    }
+
+    /// The way `block` would be set down: with the placer's back to it, except
+    /// that a chest turns its front to them.
+    fn facing_of(&self, block: Block) -> u8 {
+        let look = (self.player.yaw / std::f32::consts::FRAC_PI_2).round() as i32;
+        let toward = if block.base() == Block::Chest { 2 } else { 0 };
+        (look + toward).rem_euclid(4) as u8
+    }
+
+    /// Opens or shuts the door at `p`. False if none is there.
+    fn swing_door(&mut self, p: IVec3, terrain: &mut impl Terrain) -> bool {
+        let Some((quarter, open, top)) = terrain.block(p).door_state() else { return false };
+        let low = if top { p - IVec3::Y } else { p };
+        // It will not shut on whoever stands where the plank goes.
+        let shut = Block::door(quarter, false, false);
+        let at = self.player.position;
+        if open && [low, low + IVec3::Y].iter().any(|&cell| Player::meets_panel(at, cell, shut)) {
+            return true;
+        }
+        terrain.set_block(low, Block::door(quarter, !open, false));
+        terrain.set_block(low + IVec3::Y, Block::door(quarter, !open, true));
+        self.cues.push((Cue::Place(Block::Planks), Some(p.as_vec3() + Vec3::splat(0.5))));
+        self.start_swing();
+        true
+    }
+
     pub(super) fn place(&mut self, held: bool, dt: f32, terrain: &mut impl Terrain) {
         let fresh = held && !std::mem::replace(&mut self.placing_held, held);
         self.placing_held = held;
@@ -243,9 +347,11 @@ impl Session {
             && !self.sneaking
             && let Some(hit) = self.target(terrain)
         {
-            let block = terrain.block(hit.block);
+            let block = terrain.block(hit.block).base();
             if block == Block::Chest {
-                self.open_chest(hit.block);
+                if self.unlock(hit.block, terrain) {
+                    self.open_chest(hit.block);
+                }
             } else if block.is_station() {
                 self.open_station = true;
             }
@@ -255,16 +361,36 @@ impl Session {
                 return;
             }
         }
+        if fresh
+            && !self.sneaking
+            && let Some(hit) = self.target(terrain)
+            && terrain.block(hit.block).bed_state().is_some()
+        {
+            self.lie_down(hit.block, terrain);
+            self.place_wait = f32::INFINITY;
+            return;
+        }
+        if fresh
+            && !self.sneaking
+            && let Some(hit) = self.target(terrain)
+            && self.swing_door(hit.block, terrain)
+        {
+            self.place_wait = f32::INFINITY;
+            return;
+        }
         // Letting go lifts any wait left from a station or a bad season.
         if !held {
             self.place_wait = 0.0;
         }
-        // A lift with something to do; otherwise it is only a block.
+        // People and job boards come before whatever is in hand.
+        if fresh && !self.sneaking && self.greet(terrain) {
+            self.place_wait = f32::INFINITY;
+            return;
+        }
+        // The wrench couples parts; it or a bare hand works a lift.
         if fresh
-            && !self.sneaking
             && let Some(hit) = self.target(terrain)
-            && terrain.block(hit.block) == Block::BuildLift
-            && self.use_lift(hit.block, terrain)
+            && (self.wire(hit.block, terrain) || self.use_lift(hit.block, terrain))
         {
             self.place_wait = f32::INFINITY;
             return;
@@ -304,23 +430,19 @@ impl Session {
             }
             return;
         }
-        let (Some(block), Some(hit)) = (self.inventory.selected_block(), self.target(terrain)) else {
-            return;
+        let Some((spot, block)) = self.planned(terrain) else { return };
+        let done = match block.door_state() {
+            _ if block.bed_state().is_some() => {
+                let quarter = block.quarter();
+                terrain.set_block(spot, block)
+                    && terrain.set_block(spot + comforts::ahead(quarter), Block::bunk(quarter, true))
+            }
+            Some((quarter, ..)) => {
+                terrain.set_block(spot, block) && terrain.set_block(spot + IVec3::Y, Block::door(quarter, false, true))
+            }
+            None => terrain.set_block(spot, block),
         };
-        if block.is_item() {
-            return;
-        }
-        // Building onto a plant replaces it.
-        let spot = if terrain.block(hit.block).is_plant() { hit.block } else { hit.before };
-        let existing = terrain.block(spot);
-        let free = existing == Block::Air || existing.is_liquid() || existing.needs_support();
-        if block.needs_support() && (existing.is_liquid() || !supported(block, terrain.block(spot - IVec3::Y))) {
-            return;
-        }
-        if !free || spot.y >= HEIGHT || (block.is_solid() && self.player.overlaps(spot)) {
-            return;
-        }
-        if terrain.set_block(spot, block) {
+        if done {
             self.cues.push((Cue::Place(block), Some(spot.as_vec3() + Vec3::splat(0.5))));
             self.place_wait = REPEAT;
             self.placing = true;

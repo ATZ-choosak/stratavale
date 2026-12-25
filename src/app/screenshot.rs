@@ -10,7 +10,7 @@ use glam::{IVec3, Vec3};
 use crate::app::cli::Options;
 use crate::game::mobs::{Kind, Mob};
 use crate::game::sky::{Environment, Weather};
-use crate::game::vehicles::{Craft, Part, Vehicle};
+use crate::game::vehicles::{Craft, Part, Vehicle, surface_at};
 use crate::game::{CHEST_SLOTS, Hold};
 use crate::game::{Mode, Session, Stack};
 use crate::graphics::fx::Debris;
@@ -105,6 +105,8 @@ fn stage(world: &mut World, session: &mut Session) {
     buggy.parts.push(Part { at: Vec3::new(0.0, 2.0, 0.5), block: Block::DriverSeat });
     buggy.parts.push(Part { at: Vec3::new(-1.0, 2.0, 0.5), block: Block::Engine });
     buggy.parts.push(Part { at: Vec3::new(-2.0, 1.0, -0.5), block: Block::Propeller });
+    buggy.riders.push((0, Kind::Pig));
+    crate::game::vehicles::couple_all(&mut buggy);
     session.vehicles = vec![cart, boat, motor, buggy];
     let animals = [
         (Kind::Pig, 5, -1),
@@ -206,16 +208,27 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
             bolt.age = 0.1;
         }
     }
+    // Fills any colony or camp in view with its people.
+    for _ in 0..90 {
+        session.folk.update(1.0 / 30.0, &world, eye, environment.sky().daylight);
+        session.bandits.update(1.0 / 30.0, &world, &Default::default(), eye, false, false);
+    }
     // Sails the boats a moment so their wakes show.
     let mut debris = Debris::default();
     if options.demo {
         let mut splashes = Vec::new();
+        // Enough strokes for the waves to spread, with the square kept here.
         for step in 0..70 {
+            session.ripples.follow(eye, level_near(&session.vehicles, &world), 1.0 / 60.0, &world);
+            session.ripples.step();
             for v in session.vehicles.iter_mut().filter(|v| v.kind.is_boat()) {
+                let from = v.position;
                 v.fuel = 1.0;
                 v.drive(1.0, 0.0, if v.kind == Craft::Boat { 2.5 } else { 4.0 }, 1.0 / 60.0, &world, &mut splashes);
+                session.ripples.displace(from, v.position, v.yaw, v.size().0 * 1.7, v.size().0);
             }
             for splash in splashes.drain(..) {
+                session.ripples.splash(&splash);
                 debris.wake.add(splash);
             }
             if step % 2 == 0 {
@@ -259,9 +272,18 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
                 }
                 "hud" => Screen::Playing,
                 "cargo" | "chest" => Screen::Cargo,
+                "trade" | "board" => Screen::Trade,
                 "dead" => Screen::Dead,
                 other => return Err(format!("unknown screen {other}")),
             };
+            // A stall or the board of the village looked at.
+            let near = world.generator.villages_around(eye.x as i32, eye.z as i32, 100);
+            if let (Screen::Trade, Some(&village)) = (screen, near.first()) {
+                let role = (name == "trade").then_some(crate::game::folk::Role::Seeds);
+                session.trading = Some(crate::game::Trading { village, role, bounty: None });
+                session.coins = 120;
+                session.inventory.add(Block::Hide);
+            }
             session.hold_open = match name {
                 "cargo" if !session.vehicles.is_empty() => Some(Hold::Vehicle(0)),
                 "chest" => Some(Hold::Chest(IVec3::ZERO)),
@@ -337,6 +359,7 @@ pub fn capture(options: &Options, path: &Path) -> Result<(), String> {
             entities: &scene.entities,
             hand: &scene.hand,
             ui: &interface,
+            waves: session.ripples.active.then_some(&session.ripples),
         },
     );
     println!("drew {drawn} chunks");
@@ -374,4 +397,10 @@ fn save_png(renderer: &Renderer, texture: &wgpu::Texture, path: &Path) -> Result
     png.write_header().and_then(|mut w| w.write_image_data(&pixels)).map_err(|e| e.to_string())?;
     println!("saved {}", path.display());
     Ok(())
+}
+
+/// The water under the first boat.
+fn level_near(vehicles: &[Vehicle], world: &World) -> f32 {
+    let boats = vehicles.iter().filter(|v| v.kind.is_boat());
+    boats.filter_map(|v| surface_at(v.position + Vec3::Y * 0.15, world)).next().unwrap_or_default()
 }

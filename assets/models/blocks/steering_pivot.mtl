@@ -1,0 +1,3 @@
+newmtl steering_pivot
+Kd 1 1 1
+map_Kd steering_pivot.png

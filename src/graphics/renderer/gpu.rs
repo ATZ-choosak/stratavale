@@ -72,6 +72,7 @@ pub(super) fn create_targets(
     layouts: &Layouts,
     sampler: &wgpu::Sampler,
     post_uniform: &wgpu::Buffer,
+    waves: &wgpu::TextureView,
     width: u32,
     height: u32,
 ) -> Targets {
@@ -89,6 +90,7 @@ pub(super) fn create_targets(
             wgpu::BindingResource::TextureView(&copy_view),
             wgpu::BindingResource::Sampler(sampler),
             wgpu::BindingResource::TextureView(&depth),
+            wgpu::BindingResource::TextureView(waves),
         ],
     );
     let post_group = group(

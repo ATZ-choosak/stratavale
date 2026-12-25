@@ -263,7 +263,19 @@ fn spot(kind: Kind, x: i32, z: i32, terrain: &impl Terrain) -> Option<Vec3> {
         b != Block::Air && !b.needs_support()
     })?;
     let grass = |also: Biome| {
-        block(ground) == Block::Grass && (matches!(biome, Biome::Plains | Biome::Forest) || biome == also)
+        let turf = matches!(block(ground), Block::Grass | Block::DryGrass);
+        let green = matches!(
+            biome,
+            Biome::Plains
+                | Biome::Forest
+                | Biome::Taiga
+                | Biome::AutumnWood
+                | Biome::Meadow
+                | Biome::Savanna
+                | Biome::Jungle
+                | Biome::Swamp
+        );
+        turf && (green || biome == also)
     };
     let snow = block(ground) == Block::Snow && matches!(biome, Biome::Snowfield | Biome::Mountains);
     let fits = match kind {
@@ -312,6 +324,10 @@ impl Mobs {
             let z = (player.z + angle.sin() * distance).floor() as i32;
             let near = |&(at, _): &(Vec3, f32)| (at.x - x as f32).hypot(at.z - z as f32) < BANG_CARRIES;
             if !terrain.loaded(IVec3::new(x, 0, z)) || self.quiet.iter().any(near) {
+                continue;
+            }
+            // Bears keep away from where people live.
+            if kind == Kind::Bear && terrain.villages(x, z, 40).iter().any(|v| v.covers(x, z, 24)) {
                 continue;
             }
             if let Some(at) = spot(kind, x, z, terrain) {
@@ -561,7 +577,9 @@ fn walk(mob: &mut Mob, speed: f32, dt: f32, terrain: &impl Terrain) {
         }
     }
 
-    let want = mob.forward() * speed * if wet { 0.7 } else { 1.0 };
+    // A rabbit covers ground in the air and all but stops between hops.
+    let surge = if mob.kind == Kind::Rabbit && !wet { 0.25 + mob.walk.sin().abs() * 1.2 } else { 1.0 };
+    let want = mob.forward() * speed * surge * if wet { 0.7 } else { 1.0 };
     // A blow throws the animal; its own legs take over as that wears off.
     if mob.hurt <= 0.2 {
         let grip = (dt * 10.0).min(1.0);
@@ -610,7 +628,17 @@ fn walk(mob: &mut Mob, speed: f32, dt: f32, terrain: &impl Terrain) {
     let moved = (mob.position - before).with_y(0.0).length();
     let pace = if wet { 0.5 } else { (moved / dt.max(1e-4) / mob.kind.speed()).min(1.0) };
     mob.gait += (pace - mob.gait) * (dt * 8.0).min(1.0);
-    let step = 2.0 * mob.kind.leg() * LEG_SWING.sin();
+    let step = match mob.kind {
+        // One whole hop, longer at a run.
+        Kind::Rabbit => {
+            if hurried {
+                1.5
+            } else {
+                0.8
+            }
+        }
+        _ => 2.0 * mob.kind.leg() * LEG_SWING.sin(),
+    };
     mob.walk += if wet { dt * 3.5 } else { moved * std::f32::consts::PI / step };
 }
 

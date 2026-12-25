@@ -46,13 +46,12 @@ pub struct Splash {
     pub kind: SplashKind,
     /// On the surface, where there is one.
     pub at: Vec3,
-    pub heading: f32,
     pub strength: f32,
 }
 
 impl Splash {
-    pub fn new(kind: SplashKind, at: Vec3, heading: f32, strength: f32, terrain: &impl Terrain) -> Self {
+    pub fn new(kind: SplashKind, at: Vec3, strength: f32, terrain: &impl Terrain) -> Self {
         let at = surface_at(at, terrain).map_or(at, |y| at.with_y(y));
-        Self { kind, at, heading, strength }
+        Self { kind, at, strength }
     }
 }

@@ -11,6 +11,8 @@ pub enum ItemTab {
     /// Things to build with and to work at.
     #[default]
     Blocks,
+    /// Walls, roofs and fittings.
+    Decor,
     /// Growing things and what is dug out of the ground.
     Nature,
     /// Meat, produce and seed.
@@ -26,12 +28,21 @@ pub enum ItemTab {
 }
 
 impl ItemTab {
-    pub const ALL: [ItemTab; 7] =
-        [ItemTab::Blocks, ItemTab::Nature, ItemTab::Food, ItemTab::Gear, ItemTab::Parts, ItemTab::Build, ItemTab::Eggs];
+    pub const ALL: [ItemTab; 8] = [
+        ItemTab::Blocks,
+        ItemTab::Decor,
+        ItemTab::Nature,
+        ItemTab::Food,
+        ItemTab::Gear,
+        ItemTab::Parts,
+        ItemTab::Build,
+        ItemTab::Eggs,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             ItemTab::Blocks => "Blocks",
+            ItemTab::Decor => "Decor",
             ItemTab::Nature => "Nature",
             ItemTab::Food => "Food",
             ItemTab::Gear => "Gear",
@@ -47,6 +58,10 @@ impl ItemTab {
             _ if block.food().is_some() || block.planting().is_some() => ItemTab::Food,
             _ if block.is_egg() => ItemTab::Eggs,
             _ if block.is_part() => ItemTab::Build,
+            Door | Bed | Brick | StoneBrick | PolishedSlate | ClayTile | SlateTile | Thatch | Plaster | TimberFrame
+            | Cobble | Concrete | TinRoof | SteelPlate | RustPlate | Canvas | Crate | Barrel | Lantern | Paving
+            | SolarPanel | Pipes | DryGrass | RedSand => ItemTab::Decor,
+            Wrench => ItemTab::Build,
             Cart | Boat | Motorboat => ItemTab::Build,
             Coat | FurCoat | Arrow | Bullet => ItemTab::Gear,
             _ if block.tool().is_some() || block.is_bucket() => ItemTab::Gear,

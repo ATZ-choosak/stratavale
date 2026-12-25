@@ -49,11 +49,12 @@ pub enum Category {
     Food,
     Stations,
     Hunting,
+    Building,
 }
 
 impl Category {
-    pub const ALL: [Category; 5] =
-        [Category::Basics, Category::Tools, Category::Food, Category::Stations, Category::Hunting];
+    pub const ALL: [Category; 6] =
+        [Category::Basics, Category::Tools, Category::Food, Category::Stations, Category::Hunting, Category::Building];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -62,6 +63,7 @@ impl Category {
             Category::Food => "Food",
             Category::Stations => "Stations",
             Category::Hunting => "Hunting",
+            Category::Building => "Build",
         }
     }
 }
@@ -84,7 +86,7 @@ const fn recipe(
     Recipe { out, count, needs, station, category }
 }
 
-pub const RECIPES: [Recipe; 46] = {
+pub const RECIPES: [Recipe; 73] = {
     use Block::*;
     use Category::*;
     use Station as S;
@@ -141,6 +143,33 @@ pub const RECIPES: [Recipe; 46] = {
         recipe(DriveWheel, 1, &[(Planks, 4), (IronIngot, 1)], S::Workbench, Tools),
         recipe(Propeller, 1, &[(CopperIngot, 3)], S::Anvil, Tools),
         recipe(DriverSeat, 1, &[(Planks, 4)], S::Workbench, Tools),
+        recipe(Wrench, 1, &[(IronIngot, 2)], S::Anvil, Tools),
+        recipe(PassengerSeat, 1, &[(Planks, 3), (Cotton, 1)], S::Workbench, Tools),
+        recipe(Pivot, 1, &[(IronIngot, 2), (Planks, 2)], S::Workbench, Tools),
+        recipe(EngineCopper, 1, &[(Engine, 1), (CopperIngot, 4)], S::Anvil, Tools),
+        recipe(EngineIron, 1, &[(EngineCopper, 1), (IronIngot, 5)], S::Anvil, Tools),
+        recipe(Door, 1, &[(Planks, 6)], S::Workbench, Building),
+        recipe(Bed, 1, &[(Planks, 3), (Cotton, 3)], S::Workbench, Building),
+        recipe(Brick, 4, &[(Dirt, 4), (Sand, 1)], S::Furnace, Building),
+        recipe(StoneBrick, 4, &[(Stone, 4)], S::Workbench, Building),
+        recipe(PolishedSlate, 4, &[(Slate, 4)], S::Workbench, Building),
+        recipe(ClayTile, 4, &[(Dirt, 4)], S::Furnace, Building),
+        recipe(SlateTile, 4, &[(Slate, 2), (Dirt, 2)], S::Furnace, Building),
+        recipe(Thatch, 4, &[(TallGrass, 4)], S::Hand, Building),
+        recipe(Plaster, 4, &[(Sand, 2), (Gravel, 2)], S::Furnace, Building),
+        recipe(TimberFrame, 4, &[(Planks, 4), (Stick, 2)], S::Workbench, Building),
+        recipe(Cobble, 4, &[(Gravel, 4)], S::Hand, Building),
+        recipe(Concrete, 4, &[(Gravel, 2), (Sand, 2)], S::Workbench, Building),
+        recipe(TinRoof, 4, &[(IronIngot, 1)], S::Anvil, Building),
+        recipe(SteelPlate, 2, &[(IronIngot, 2)], S::Anvil, Building),
+        recipe(RustPlate, 4, &[(IronOre, 2)], S::Workbench, Building),
+        recipe(Canvas, 2, &[(Cotton, 2)], S::Workbench, Building),
+        recipe(Crate, 2, &[(Planks, 4)], S::Workbench, Building),
+        recipe(Barrel, 2, &[(Planks, 4), (IronIngot, 1)], S::Workbench, Building),
+        recipe(Lantern, 2, &[(Glass, 1), (IronIngot, 1), (Torch, 2)], S::Workbench, Building),
+        recipe(Paving, 4, &[(Sandstone, 4)], S::Workbench, Building),
+        recipe(SolarPanel, 1, &[(Glass, 2), (CopperIngot, 2)], S::Anvil, Building),
+        recipe(Pipes, 2, &[(CopperIngot, 2)], S::Anvil, Building),
         recipe(Motorboat, 1, &[(Planks, 12), (Engine, 1), (Propeller, 1)], S::Assembly, Tools),
     ]
 };
@@ -170,6 +199,8 @@ pub fn where_found(block: Block) -> &'static str {
         Block::CopperOre => "Shallow caves. Needs a stone pick",
         Block::IronOre => "Deeper caves. Needs a copper pick",
         Block::Sand => "Deserts and shores",
+        Block::RedSand => "Badlands",
+        Block::DryGrass => "Savannas",
         Block::Porkchop | Block::Beef | Block::BearMeat | Block::RawFish => "Hunt animals",
         Block::Venison | Block::RabbitMeat => "Hunt deer and rabbits",
         Block::Hide => "Hunt deer, cows and bears",
@@ -279,14 +310,22 @@ mod tests {
     fn everything_can_be_reached_from_bare_hands() {
         // Dug by hand, hunted or grown.
         use Block::{BearMeat, Beef, Cotton, Porkchop, Potato, RawFish, Sand, Wood};
-        use Block::{Hide, RabbitMeat, TallGrass, Venison};
+        use Block::{Dirt, Gravel, Hide, RabbitMeat, TallGrass, Venison};
         let mut have =
             vec![Wood, Sand, Porkchop, Beef, BearMeat, RawFish, Cotton, Potato, Block::Leaves, Block::PineLeaves];
-        have.extend([Hide, RabbitMeat, TallGrass, Venison]);
+        have.extend([Hide, RabbitMeat, TallGrass, Venison, Dirt, Gravel]);
         let mut stations = vec![Station::Hand];
         let mut pick = 0;
         for _ in 0..RECIPES.len() {
-            for found in [Block::Stone, Block::CoalOre, Block::CopperOre, Block::IronOre, Block::NiterOre] {
+            for found in [
+                Block::Stone,
+                Block::Slate,
+                Block::Sandstone,
+                Block::CoalOre,
+                Block::CopperOre,
+                Block::IronOre,
+                Block::NiterOre,
+            ] {
                 if found.required_pick() <= pick && !have.contains(&found) {
                     have.push(found);
                 }

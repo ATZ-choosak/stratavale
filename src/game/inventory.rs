@@ -67,6 +67,11 @@ impl Inventory {
         }
     }
 
+    /// Whether `count` more of `block` would fit.
+    pub fn has_room(&self, block: Block, count: u32) -> bool {
+        self.slots.iter().any(|s| s.is_none_or(|s| s.block == block && s.count + count <= MAX_STACK))
+    }
+
     /// How many of `block` are carried.
     pub fn count(&self, block: Block) -> u32 {
         self.slots.iter().flatten().filter(|s| s.block == block).map(|s| s.count).sum()

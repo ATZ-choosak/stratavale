@@ -13,7 +13,7 @@ const EARSHOT: f32 = 32.0;
 /// What a block sounds like.
 fn material(block: Block) -> Sound {
     match block {
-        Block::Grass => Sound::Grass,
+        Block::Grass | Block::DryGrass => Sound::Grass,
         Block::Dirt => Sound::Dirt,
         Block::Sand | Block::Gravel => Sound::Sand,
         Block::Snow => Sound::Snow,
@@ -132,7 +132,8 @@ impl App {
             true if (head.y as f32) < column.height as f32 - 6.0 => 0.04,
             true => 0.3,
         };
-        let raining = matches!(env.weather, Weather::Rain | Weather::Storm) && column.biome != Biome::Desert;
+        let raining = matches!(env.weather, Weather::Rain | Weather::Storm)
+            && !matches!(column.biome, Biome::Desert | Biome::Badlands);
         let height = ((eye.y - 70.0) / 60.0).clamp(0.0, 1.0);
         let snowing = if env.weather == Weather::Snow { env.rain } else { 0.0 };
         Ambience {

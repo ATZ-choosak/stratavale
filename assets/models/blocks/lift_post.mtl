@@ -1,0 +1,3 @@
+newmtl lift_post
+Kd 1 1 1
+map_Kd lift_post.png

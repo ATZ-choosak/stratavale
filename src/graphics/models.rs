@@ -1,8 +1,10 @@
 //! Animals and the player's own body, built from textured boxes. Models face
 //! +x in their own space.
 
-use glam::{Mat4, Vec3};
+use glam::{IVec3, Mat4, Vec3};
 
+use crate::game::bandits::Bandit;
+use crate::game::folk::{Role, Villager};
 use crate::game::mobs::{Kind, LEG_SWING, Mob};
 use crate::graphics::fx::{self, FxVertex};
 use crate::graphics::model::{self, Describe, Rig};
@@ -101,7 +103,157 @@ pub fn all() -> Vec<(String, Describe)> {
             body(rig, &standing);
         }),
     ));
+    for role in Role::ALL {
+        list.push((folk_name(role), Box::new(move |rig| person(rig, role, Mat4::IDENTITY, 0.0))));
+    }
+    for archer in [false, true] {
+        let name = bandit_name(archer).to_string();
+        list.push((name, Box::new(move |rig| outlaw(rig, archer, Mat4::IDENTITY, 0.0))));
+    }
     list
+}
+
+fn folk_name(role: Role) -> String {
+    format!("folk/{role:?}").to_lowercase()
+}
+
+/// One of the village people.
+pub fn villager(out: &mut Vec<FxVertex>, who: &Villager, light: Vec3) {
+    if who.asleep {
+        let (foot, ahead) = who.bed;
+        let lie = lying(foot, ahead.as_vec3());
+        let first = out.len();
+        model::draw(out, &folk_name(who.role), light, |rig| person(rig, who.role, Mat4::IDENTITY, 0.0));
+        lay(&mut out[first..], lie);
+        return;
+    }
+    let base = Mat4::from_translation(who.position) * Mat4::from_rotation_y(-who.yaw);
+    let swing = who.stride.sin() * 0.55 * who.gait;
+    model::draw(out, &folk_name(who.role), light, |rig| person(rig, who.role, base, swing));
+}
+
+/// Turns someone standing at the origin onto a bed: feet at its foot, the back
+/// on the mattress and the head toward `ahead`.
+fn lying(foot: IVec3, ahead: Vec3) -> Mat4 {
+    let feet = foot.as_vec3() + Vec3::new(0.5, 0.74, 0.5) - ahead * 0.35;
+    let yaw = (-ahead.z).atan2(-ahead.x);
+    Mat4::from_translation(feet) * Mat4::from_rotation_y(-yaw) * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2)
+}
+
+/// The player asleep on the bed with its foot at `foot`.
+pub fn sleeper(out: &mut Vec<FxVertex>, foot: IVec3, ahead: Vec3, light: Vec3) {
+    let figure = Figure {
+        position: Vec3::ZERO,
+        yaw: 0.0,
+        pitch: 0.0,
+        stride: 0.0,
+        gait: 0.0,
+        swing: 1.0,
+        held: None,
+        hurt: 0.0,
+        time: 0.0,
+        flying: false,
+        swim: 0.0,
+        stroke: 0.0,
+    };
+    let first = out.len();
+    player(out, &figure, light);
+    lay(&mut out[first..], lying(foot, ahead));
+}
+
+fn lay(vertices: &mut [FxVertex], at: Mat4) {
+    for v in vertices {
+        v.position = at.transform_point3(Vec3::from(v.position)).to_array();
+    }
+}
+
+/// One of the camp's men, with a knife or a bow. A dead one falls backwards.
+pub fn bandit(out: &mut Vec<FxVertex>, who: &Bandit, light: Vec3) {
+    let dead = who.dying.unwrap_or(0.0);
+    let fall = (dead / 0.4).min(1.0);
+    let base = Mat4::from_translation(who.position + Vec3::Y * 0.15 * fall)
+        * Mat4::from_rotation_y(-who.yaw)
+        * Mat4::from_rotation_z(fall * fall * std::f32::consts::FRAC_PI_2);
+    let light = if who.hurt > 0.0 { light.max(Vec3::splat(0.35)) * Vec3::new(1.5, 0.45, 0.45) } else { light };
+    let swing = who.stride.sin() * 0.7 * who.gait;
+    model::draw(out, bandit_name(who.archer), light, |rig| outlaw(rig, who.archer, base, swing));
+}
+
+fn bandit_name(archer: bool) -> &'static str {
+    if archer { "folk/archer" } else { "folk/bandit" }
+}
+
+/// Dark leathers, a red mask and a weapon in the right hand.
+fn outlaw(rig: &mut Rig, archer: bool, base: Mat4, swing: f32) {
+    let tunic = if archer { [74, 82, 58] } else { [82, 60, 52] };
+    dressed(rig, [tunic, [150, 46, 40], [52, 42, 38]], false, base, swing);
+    let mut b = Builder { rig };
+    let head = base * Mat4::from_translation(Vec3::new(0.0, 1.46, 0.0));
+    b.rig.resume("head");
+    b.plain(head, [0.185, -0.1, 0.0], [0.03, 0.15, 0.38], [150, 46, 40]);
+    let arm = base * Mat4::from_translation(Vec3::new(0.0, 1.18, 0.3)) * Mat4::from_rotation_z(-swing * 0.7);
+    b.rig.resume("arm_right");
+    if archer {
+        for (at, size) in [([0.12, -0.52, 0.0], [0.06, 0.7, 0.05]), ([0.04, -0.52, 0.0], [0.012, 0.66, 0.012])] {
+            b.plain(arm, at, size, [138, 100, 62]);
+        }
+    } else {
+        b.plain(arm, [0.1, -0.52, 0.0], [0.09, 0.06, 0.06], [70, 50, 38]);
+        b.plain(arm, [0.3, -0.52, 0.0], [0.32, 0.075, 0.025], [196, 200, 210]);
+    }
+}
+
+/// Long tunics and broad hats, coloured by their work.
+fn person(rig: &mut Rig, role: Role, base: Mat4, swing: f32) {
+    let colours: [[u8; 3]; 3] = match role {
+        Role::Seeds => [[104, 140, 72], [196, 172, 108], [214, 186, 112]],
+        Role::Greens => [[120, 160, 80], [228, 220, 200], [196, 110, 70]],
+        Role::Armourer => [[96, 82, 78], [130, 82, 52], [72, 64, 66]],
+        Role::Outfitter => [[170, 80, 64], [228, 220, 200], [120, 84, 56]],
+        Role::Engineer => [[70, 96, 130], [222, 176, 56], [222, 176, 56]],
+        Role::Builder => [[176, 120, 64], [90, 70, 50], [230, 200, 90]],
+        Role::Broker => [[110, 80, 130], [206, 164, 84], [66, 50, 84]],
+        Role::Neighbour => [[86, 112, 150], [190, 178, 150], [186, 158, 98]],
+    };
+    let apron = matches!(role, Role::Armourer | Role::Engineer | Role::Builder | Role::Greens);
+    dressed(rig, colours, apron, base, swing);
+}
+
+/// The body everyone shares: tunic, trim and hat in their colours.
+fn dressed(rig: &mut Rig, [tunic, trim, hat]: [[u8; 3]; 3], apron: bool, base: Mat4, swing: f32) {
+    const SKIN: [u8; 3] = [214, 164, 122];
+    const HAIR: [u8; 3] = [62, 44, 34];
+    const BOOT: [u8; 3] = [70, 50, 38];
+    let mut b = Builder { rig };
+    b.rig.joint("body", base);
+    // Tunic to the knees, with a belt and a collar.
+    b.plain(base, [0.0, 0.9, 0.0], [0.3, 0.68, 0.46], tunic);
+    b.plain(base, [0.0, 0.84, 0.0], [0.32, 0.07, 0.48], BOOT);
+    b.plain(base, [0.0, 1.22, 0.0], [0.32, 0.06, 0.3], trim);
+    if apron {
+        b.plain(base, [0.165, 0.84, 0.0], [0.02, 0.5, 0.32], trim);
+    }
+    for (name, side) in [("arm_left", -1.0), ("arm_right", 1.0)] {
+        let arm = base
+            * Mat4::from_translation(Vec3::new(0.0, 1.18, side * 0.3))
+            * Mat4::from_rotation_z(-swing * side * 0.7);
+        b.rig.joint(name, arm);
+        b.plain(arm, [0.0, -0.22, 0.0], [0.15, 0.46, 0.14], tunic);
+        b.plain(arm, [0.0, -0.51, 0.0], [0.12, 0.13, 0.11], SKIN);
+    }
+    for (name, side) in [("leg_left", -1.0), ("leg_right", 1.0)] {
+        b.leg(name, base, [0.0, 0.58, side * 0.12], swing * side, [0.17, 0.58, 0.18], [92, 78, 62], BOOT);
+    }
+    let head = base * Mat4::from_translation(Vec3::new(0.0, 1.46, 0.0));
+    b.rig.joint("head", head);
+    b.plain(head, [0.0, 0.0, 0.0], [0.36, 0.36, 0.36], SKIN);
+    b.plain(head, [-0.13, 0.03, 0.0], [0.14, 0.34, 0.39], HAIR);
+    for side in [-1.0, 1.0] {
+        b.eye(head, 0.183, 0.01, side * 0.085);
+    }
+    b.plain(head, [0.19, -0.05, 0.0], [0.04, 0.09, 0.06], [196, 140, 104]);
+    b.plain(head, [0.0, 0.19, 0.0], [0.58, 0.05, 0.58], hat);
+    b.plain(head, [0.0, 0.26, 0.0], [0.32, 0.12, 0.32], hat);
 }
 
 /// One animal.
@@ -138,7 +290,10 @@ fn animal(rig: &mut Rig, mob: &Mob, time: f32) {
     // Legs as (x, z, swing): opposite corners step together.
     let legs = |x: f32, z: f32| [(x, z, swing), (x, -z, -swing), (-x, z, -swing), (-x, -z, swing)];
     let wag = (time * 3.0 + mob.position.z).sin();
-    b.rig.joint("body", body);
+    // The rabbit and the fish place their own bodies.
+    if !matches!(mob.kind, Kind::Rabbit | Kind::Fish) {
+        b.rig.joint("body", body);
+    }
 
     match mob.kind {
         Kind::Pig => {
@@ -300,7 +455,12 @@ fn animal(rig: &mut Rig, mob: &Mob, time: f32) {
                 }
             };
             // It goes in hops.
-            let hop = base * Mat4::from_translation(Vec3::Y * (mob.walk.sin().abs() * 0.14 * mob.gait + breath));
+            let air = mob.walk.sin().abs();
+            // Nose up on the way up and down on the way down.
+            let tip = (mob.walk.sin() * mob.walk.cos()).signum() * mob.walk.cos().abs() * 0.3;
+            let hop = base
+                * Mat4::from_translation(Vec3::Y * (air * 0.24 * mob.gait + breath))
+                * Mat4::from_rotation_z(tip * mob.gait);
             b.rig.joint("body", hop);
             b.part(hop, [-0.04, 0.17, 0.0], [0.3, 0.2, 0.22], coat);
             b.plain(hop, [-0.22, 0.22, 0.0], [0.09, 0.09, 0.09], WHITE);
@@ -319,10 +479,10 @@ fn animal(rig: &mut Rig, mob: &Mob, time: f32) {
                     * Mat4::from_rotation_z(0.25);
                 b.plain(ear, [0.0, 0.09, 0.0], [0.035, 0.2, 0.055], fur);
                 b.plain(ear, [0.019, 0.09, 0.0], [0.006, 0.15, 0.028], [214, 160, 160]);
-                b.rig.joint("body", hop);
+                b.rig.resume("body");
                 b.plain(hop, [-0.1, 0.035, side * 0.1], [0.18, 0.07, 0.07], fur);
                 b.plain(hop, [0.1, 0.05, side * 0.07], [0.06, 0.1, 0.05], pale);
-                b.rig.joint("head", head);
+                b.rig.resume("head");
             }
         }
         Kind::Fish => {
@@ -352,7 +512,7 @@ fn animal(rig: &mut Rig, mob: &Mob, time: f32) {
             b.rig.joint("tail_fin", fin);
             b.plain(fin, [-0.05, 0.0, 0.0], [0.1, 0.22, 0.02], [250, 206, 120]);
             for (name, side) in [("fin_left", -1.0), ("fin_right", 1.0)] {
-                b.rig.joint("body", base);
+                b.rig.resume("body");
                 b.plain(base, [0.215, 0.19, side * 0.046], [0.045, 0.045, 0.015], WHITE);
                 b.plain(base, [0.222, 0.19, side * 0.055], [0.022, 0.028, 0.006], EYE);
                 let side_fin = base
@@ -478,6 +638,28 @@ mod tests {
             let mut out = Vec::new();
             mob(&mut out, &Mob::new(kind, Vec3::new(3.0, 20.0, 3.0)), Vec3::ONE, 0.0);
             assert!(!out.is_empty() && out.iter().all(|v| v.position[1] > 19.9), "{kind:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod part_tests {
+    use super::*;
+
+    /// A part placed twice shows as two animals, one inside the other.
+    #[test]
+    fn every_part_of_a_body_is_drawn_once() {
+        for kind in Kind::ALL {
+            let mut animal = Mob::new(kind, Vec3::ZERO);
+            (animal.walk, animal.gait) = (1.5, 1.0);
+            let mut out = Vec::new();
+            mob(&mut out, &animal, Vec3::ONE, 0.0);
+            assert_eq!(out.len(), model::vertices(&creature_name(kind)), "{kind:?}");
+        }
+        for archer in [false, true] {
+            let mut out = Vec::new();
+            model::draw(&mut out, bandit_name(archer), Vec3::ONE, |rig| outlaw(rig, archer, Mat4::IDENTITY, 0.3));
+            assert_eq!(out.len(), model::vertices(bandit_name(archer)), "archer {archer}");
         }
     }
 }

@@ -51,10 +51,13 @@ pub fn surroundings(terrain: &impl Terrain, position: Vec3, air: Air, holding_to
     let at = (position + Vec3::Y).floor().as_ivec3();
     let biome = terrain.biome(at.x, at.z);
     let covered = (at.y + 1..HEIGHT).any(|y| terrain.block(IVec3::new(at.x, y, at.z)).is_solid());
-    let desert = biome == Some(Biome::Desert);
+    let desert = matches!(biome, Some(Biome::Desert | Biome::Badlands));
 
     let mut warmth = match biome {
-        Some(Biome::Desert) => -0.35 + 1.25 * air.daylight,
+        Some(Biome::Desert | Biome::Badlands) => -0.35 + 1.25 * air.daylight,
+        Some(Biome::Savanna) => 0.3 * air.daylight,
+        Some(Biome::Jungle) => 0.3,
+        Some(Biome::Taiga) => -0.3,
         Some(Biome::Snowfield) => -0.8,
         Some(Biome::Mountains) if position.y > 88.0 => -0.65,
         Some(Biome::Mountains) if position.y > 74.0 => -0.3,

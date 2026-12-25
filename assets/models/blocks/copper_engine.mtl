@@ -1,0 +1,3 @@
+newmtl copper_engine
+Kd 1 1 1
+map_Kd copper_engine.png

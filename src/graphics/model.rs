@@ -123,6 +123,14 @@ impl Rig<'_> {
         }
     }
 
+    /// More boxes for a part already placed. Placing it again would draw the
+    /// whole of it a second time.
+    pub fn resume(&mut self, name: &str) {
+        if let Target::Bake(baking) = &mut self.target {
+            baking.current = name.to_string();
+        }
+    }
+
     /// Places the part `name` with every point first moved by `bend`.
     pub fn bent(&mut self, name: &str, at: Mat4, bend: impl Fn(Vec3) -> Vec3) {
         match &mut self.target {
@@ -278,6 +286,18 @@ fn emit(out: &mut Vec<FxVertex>, part: &Part, at: Mat4, light: Vec3, bend: impl 
 pub fn draw(out: &mut Vec<FxVertex>, name: &str, light: Vec3, pose: impl FnOnce(&mut Rig)) {
     let Some(model) = get().models.get(name) else { return };
     pose(&mut Rig { target: Target::Draw { model, out, light } });
+}
+
+/// How many vertices a model has, all its parts together.
+#[cfg(test)]
+pub fn vertices(name: &str) -> usize {
+    let parts = get().models.get(name).map_or(&[][..], |m| &m.parts);
+    parts.iter().flat_map(|p| &p.faces).map(|f| f.triangles().count() * 3).sum()
+}
+
+/// Draws one part of a model, moved by `at` from where it was built.
+pub fn draw_part(out: &mut Vec<FxVertex>, part: &Part, at: Mat4, light: Vec3) {
+    emit(out, part, at, light, |p| p);
 }
 
 /// Draws the whole of a model that has no moving parts.

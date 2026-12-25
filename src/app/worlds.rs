@@ -18,6 +18,7 @@ impl App {
     pub(super) fn save(&mut self) {
         self.since_save = 0.0;
         let Some(dir) = &self.current else { return };
+        self.session.shut_lids(&mut self.world);
         let session = &self.session;
         let player = &session.player;
         let mut meta = WorldMeta::new(&self.world_name, self.seed, session.mode);
@@ -30,6 +31,10 @@ impl App {
         meta.health = session.vitals.health;
         meta.air = session.vitals.air;
         meta.food = session.vitals.food;
+        meta.coins = session.coins;
+        meta.camps = session.camps.clone();
+        meta.home = session.home;
+        meta.market = session.market.clone();
         meta.day = self.environment.day;
         meta.terrain = self.terrain;
         meta.heat = session.heat;
@@ -40,6 +45,7 @@ impl App {
         meta.selected = session.inventory.selected;
         meta.slots = session.inventory.slots.iter().enumerate().filter_map(|(i, s)| s.map(|s| (i, s))).collect();
         meta.vehicles = session.vehicles.clone();
+        meta.links = session.links.clone();
         meta.chests =
             session.chests.iter().filter(|(_, c)| c.iter().any(Option::is_some)).map(|(&p, &c)| (p, c)).collect();
         meta.chests.sort_by_key(|(p, _)| p.to_array());
@@ -78,9 +84,14 @@ impl App {
             session.vitals.food = meta.food;
         }
         if session.vitals.dead() {
-            session.respawn(self.spawn);
+            session.respawn(meta.home.map_or(self.spawn, |bed| bed.as_vec3() + Vec3::new(0.5, 0.6, 0.5)));
         }
+        session.home = meta.home;
         session.vehicles = meta.vehicles;
+        session.links = meta.links;
+        session.coins = meta.coins;
+        session.camps = meta.camps;
+        session.market = meta.market;
         session.chests = meta.chests.into_iter().collect();
         session.heat = meta.heat;
         session.can_water = meta.water;
@@ -118,7 +129,7 @@ impl App {
     pub(super) fn leave_world(&mut self) {
         // Leaving from the death screen: come back alive.
         if self.session.vitals.dead() {
-            self.session.respawn(self.spawn);
+            self.session.respawn(self.session.waking(self.spawn));
         }
         self.save();
         // Keep the message if the save failed, and stay loaded to try again.

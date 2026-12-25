@@ -8,6 +8,8 @@ use crate::game::vehicles::{self, Craft, FODDER_REACH, FUEL_SECONDS, SplashKind,
 const HITCH_REACH: f32 = 6.0;
 /// Planks mend this much.
 const PATCH: f32 = 6.0;
+/// How far the lift rises.
+const LIFT_REACH: i32 = 4;
 /// What a cow will pull a cart for.
 const FODDER: [Block; 5] = [Block::TallGrass, Block::Corn, Block::MorningGlory, Block::Cabbage, Block::Rice];
 
@@ -38,7 +40,7 @@ impl Session {
         self.attack_wait = STRIKE;
         self.cues.push((Cue::Dig(Block::Planks), None));
         if self.vehicles[index].kind == Craft::Built {
-            self.say("Right click a build lift to take it apart".into());
+            self.say("To change it, set a build lift near and right click the lift".into());
             return true;
         }
         let survival = self.mode == Mode::Survival;
@@ -81,14 +83,21 @@ impl Session {
             } else if self.sneaking && vehicle.kind.holds() > 0 {
                 self.hold_open = Some(Hold::Vehicle(index));
                 self.open_hold = true;
+            } else if self.seat_at(index).is_some_and(|seat| self.passenger_seat(index, seat)) {
+                return true;
             } else if !self.hitch(index) && self.riding.is_none() {
                 self.riding = Some(index);
+                self.passenger = None;
                 self.player.flying = false;
                 self.lower_weapon();
                 self.cues.push((Cue::Place(Block::Planks), None));
                 self.say("W and S drive, A and D steer, Shift gets off".into());
                 if self.vehicles[index].motorised() && self.mode == Mode::Survival {
                     self.say("W and S drive, A and D steer. The engine burns coal".into());
+                }
+                let machine = &self.vehicles[index];
+                if machine.kind == Craft::Built && !vehicles::steerable(machine) {
+                    self.say("No steering: set a lift and link the driver's seat to a pivot".into());
                 }
             }
             return true;
@@ -160,45 +169,222 @@ impl Session {
         self.start_swing();
     }
 
-    /// Right button on a build lift: drives off what stands on it, or sets a
-    /// machine near by back on it. False if there is nothing to do either way.
-    pub(super) fn use_lift(&mut self, lift: IVec3, terrain: &mut impl Terrain) -> bool {
-        match vehicles::assemble(lift, self.player.yaw, terrain) {
-            Ok((machine, cells)) => {
-                if cells.iter().any(|&c| terrain.block(c) == Block::Chest && !self.clear_chest(c)) {
-                    self.say("Empty the chests first".into());
-                    return true;
-                }
-                let air: Vec<_> = cells.iter().map(|&c| (c, Block::Air)).collect();
-                terrain.set_blocks(&air);
-                for &c in &cells {
-                    self.fluids.wake(c, terrain);
-                }
-                self.vehicles.push(machine);
-                self.say("Ready: right click it to take the seat. The front is where you face".into());
+    /// The passenger seat of a machine under the crosshair.
+    fn seat_at(&self, index: usize) -> Option<usize> {
+        let machine = self.vehicles.get(index).filter(|v| v.kind == Craft::Built)?;
+        let part = machine.part_hit(self.player.eye(), self.player.look_direction())?;
+        (machine.parts[part].block.base() == Block::PassengerSeat).then_some(part)
+    }
+
+    /// Right click on a passenger seat: sit in it, or crouching, put the
+    /// nearest animal there or let it off.
+    fn passenger_seat(&mut self, index: usize, seat: usize) -> bool {
+        let machine = &self.vehicles[index];
+        let taken = machine.riders.iter().position(|&(s, _)| usize::from(s) == seat);
+        let at = machine.part_point(seat);
+        if let Some(rider) = taken {
+            if self.sneaking {
+                let (_, kind) = self.vehicles[index].riders.remove(rider);
+                let beside = at + Vec3::new(1.2, 0.2, 1.2);
+                self.mobs.list.push(mobs::Mob::new(kind, beside));
+            } else {
+                self.say("That seat is taken: crouch and click to let it off".into());
             }
-            // Nothing is built on it: take back what is parked near.
-            Err(_) if terrain.block(lift + IVec3::Y) == Block::Air => {
-                let near = |v: &Vehicle| v.kind == Craft::Built && v.position.distance(lift.as_vec3()) < 14.0;
-                let Some(index) = self.vehicles.iter().position(near) else { return false };
-                let Some(cells) = vehicles::take_apart(&self.vehicles[index], lift, terrain)
-                    .filter(|cells| !cells.iter().any(|&(c, _)| self.player.overlaps(c)))
-                else {
-                    self.say("No room over the lift to set it down".into());
-                    return true;
-                };
-                terrain.set_blocks(&cells);
-                for &(c, _) in &cells {
-                    self.fluids.wake(c, terrain);
-                }
-                self.forget_vehicle(index);
-            }
-            Err(why) => {
-                self.say(why.into());
+            return true;
+        }
+        if self.sneaking {
+            let fits = |m: &mobs::Mob| m.dying.is_none() && !matches!(m.kind, mobs::Kind::Fish | mobs::Kind::Bear);
+            let animals = self.mobs.list.iter().enumerate().filter(|(_, m)| fits(m));
+            let near = animals.map(|(i, m)| (i, m.position.distance(at))).filter(|&(_, d)| d < HITCH_REACH);
+            let Some((animal, _)) = near.min_by(|a, b| a.1.total_cmp(&b.1)) else {
+                self.say("No animal near to sit there".into());
                 return true;
-            }
+            };
+            let kind = self.mobs.list.remove(animal).kind;
+            self.vehicles[index].riders.push((seat as u16, kind));
+            self.cues.push((Cue::Call(kind), Some(at)));
+        } else if self.riding.is_none() {
+            self.riding = Some(index);
+            self.passenger = Some(seat);
+            self.player.flying = false;
+            self.lower_weapon();
+            self.say("Riding along. Shift gets off".into());
+        }
+        true
+    }
+
+    /// Right button on a lift, with a wrench or an empty hand: crouching
+    /// lowers it, otherwise it takes back a machine parked near a bare one, or
+    /// rises. False if the hand is full.
+    pub(super) fn use_lift(&mut self, clicked: IVec3, terrain: &mut impl Terrain) -> bool {
+        let held = self.inventory.selected_block();
+        if held.is_some_and(|b| b != Block::Wrench) {
+            return false;
+        }
+        // The table is at the top of its column.
+        let mut lift = clicked;
+        while terrain.block(lift) == Block::LiftPost {
+            lift += IVec3::Y;
+        }
+        if terrain.block(lift) != Block::BuildLift {
+            return false;
+        }
+        let bare = terrain.block(lift + IVec3::Y) == Block::Air;
+        let near = |v: &Vehicle| v.kind == Craft::Built && v.position.distance(lift.as_vec3()) < 14.0;
+        if !self.sneaking
+            && bare
+            && let Some(index) = self.vehicles.iter().position(near)
+        {
+            self.take_back(index, lift, terrain);
+        } else {
+            self.shift_lift(lift, if self.sneaking { -1 } else { 1 }, terrain);
+        }
+        self.start_swing();
+        true
+    }
+
+    /// Sets a parked machine back on the lift as blocks.
+    fn take_back(&mut self, index: usize, lift: IVec3, terrain: &mut impl Terrain) {
+        let Some(pieces) = vehicles::take_apart(&self.vehicles[index], lift, terrain)
+            .filter(|p| !p.cells.iter().any(|&(c, _)| self.player.overlaps(c)))
+        else {
+            self.say("No room over the lift to set it down".into());
+            return;
+        };
+        terrain.set_blocks(&pieces.cells);
+        for &(c, _) in &pieces.cells {
+            self.fluids.wake(c, terrain);
+        }
+        self.links.extend(pieces.links);
+        let gone = self.forget_vehicle(index);
+        for (_, kind) in gone.riders {
+            self.mobs.list.push(mobs::Mob::new(kind, lift.as_vec3() + Vec3::new(2.5, 1.0, 0.5)));
         }
         self.cues.push((Cue::Place(Block::Anvil), Some(lift.as_vec3() + Vec3::splat(0.5))));
+    }
+
+    /// Moves the lift, and all that stands on it, one block up or down.
+    fn shift_lift(&mut self, lift: IVec3, way: i32, terrain: &mut impl Terrain) {
+        let step = IVec3::Y * way;
+        let below = terrain.block(lift - IVec3::Y);
+        let mut height = 0;
+        while terrain.block(lift - IVec3::Y * (height + 1)) == Block::LiftPost {
+            height += 1;
+        }
+        if way < 0 && below != Block::LiftPost {
+            self.say("The lift is all the way down".into());
+            return;
+        }
+        if way > 0 && height >= LIFT_REACH {
+            self.say("The lift is all the way up".into());
+            return;
+        }
+        let mut moving = vehicles::structure(lift, terrain).unwrap_or_default();
+        moving.push(lift);
+        let free = |c: IVec3| moving.contains(&c) || terrain.block(c) == Block::Air || way < 0 && c == lift - IVec3::Y;
+        if moving.iter().any(|&c| !free(c + step) || (c + step).y >= HEIGHT || self.player.overlaps(c + step)) {
+            self.say("Something is in the way of the lift".into());
+            return;
+        }
+        let mut changes: Vec<(IVec3, Block)> = moving.iter().map(|&c| (c, Block::Air)).collect();
+        if way > 0 {
+            changes.push((lift, Block::LiftPost));
+        } else {
+            changes.push((lift - IVec3::Y, Block::Air));
+        }
+        changes.extend(moving.iter().map(|&c| (c + step, terrain.block(c))));
+        terrain.set_blocks(&changes);
+        // Chests and couplings go up with their blocks.
+        let moved = |c: IVec3| if moving.contains(&c) { c + step } else { c };
+        for (from, to) in &mut self.links {
+            (*from, *to) = (moved(*from), moved(*to));
+        }
+        let chests: Vec<_> = moving.iter().filter_map(|&c| Some((c + step, self.chests.remove(&c)?))).collect();
+        self.chests.extend(chests);
+        self.wiring = None;
+        self.cues.push((Cue::Place(Block::Anvil), Some(lift.as_vec3() + Vec3::splat(0.5))));
+    }
+
+    /// Breaks a lift or its post: what was built on it becomes a machine and
+    /// drops to the ground.
+    pub(super) fn break_lift(&mut self, broken: IVec3, terrain: &mut impl Terrain) -> bool {
+        // The column runs from the lowest post up to the table.
+        let (mut low, mut top) = (broken, broken);
+        while terrain.block(low - IVec3::Y) == Block::LiftPost {
+            low -= IVec3::Y;
+        }
+        while terrain.block(top) == Block::LiftPost {
+            top += IVec3::Y;
+        }
+        if terrain.block(top) != Block::BuildLift {
+            top -= IVec3::Y;
+        }
+        let built = vehicles::assemble(top, &self.links, terrain);
+        let column: Vec<(IVec3, Block)> = (low.y..=top.y).map(|y| (broken.with_y(y), Block::Air)).collect();
+        terrain.set_blocks(&column);
+        match built {
+            Ok((machine, cells)) => {
+                let chests = cells.iter().any(|&c| terrain.block(c).base() == Block::Chest && !self.clear_chest(c));
+                if chests {
+                    self.say("The chests must be empty before it can drive".into());
+                } else {
+                    let air: Vec<_> = cells.iter().map(|&c| (c, Block::Air)).collect();
+                    terrain.set_blocks(&air);
+                    for &c in &cells {
+                        self.fluids.wake(c, terrain);
+                    }
+                    self.links.retain(|(a, b)| !cells.contains(a) && !cells.contains(b));
+                    self.vehicles.push(machine);
+                    self.say("Down it comes: right click the seat to drive".into());
+                }
+            }
+            Err(why) if terrain.block(top + IVec3::Y) != Block::Air => self.say(why.into()),
+            Err(_) => {}
+        }
+        if self.mode == Mode::Survival {
+            self.drops.spawn(broken, Block::BuildLift);
+        }
+        self.broken.push((broken, Block::BuildLift));
+        self.cues.push((Cue::Break(Block::Anvil), Some(broken.as_vec3() + Vec3::splat(0.5))));
+        true
+    }
+
+    /// Right button with the wrench: pick an engine or the driver's seat, then
+    /// what it is to work. Clicking a coupled pair again uncouples it.
+    pub(super) fn wire(&mut self, at: IVec3, terrain: &impl Terrain) -> bool {
+        if self.inventory.selected_block() != Some(Block::Wrench) {
+            return false;
+        }
+        let block = terrain.block(at);
+        let source = block.engine_power().is_some() || block.base() == Block::DriverSeat;
+        if source {
+            self.wiring = (self.wiring != Some(at)).then_some(at);
+            self.say(match self.wiring {
+                None => "Put down".into(),
+                Some(_) if block.base() == Block::DriverSeat => "Now click the steering pivots".into(),
+                Some(_) => "Now click the wheels or screws it turns".into(),
+            });
+            return true;
+        }
+        let Some(from) = self.wiring.filter(|&f| terrain.block(f) != Block::Air) else {
+            return matches!(block.base(), Block::DriveWheel | Block::Propeller | Block::Pivot);
+        };
+        let driver = terrain.block(from).base() == Block::DriverSeat;
+        let fits = match block.base() {
+            Block::Pivot => driver,
+            Block::DriveWheel | Block::Propeller => !driver,
+            _ => return false,
+        };
+        if !fits {
+            self.say(if driver { "A seat works pivots" } else { "An engine turns wheels and screws" }.into());
+        } else if let Some(i) = self.links.iter().position(|&l| l == (from, at)) {
+            self.links.remove(i);
+            self.say("Uncoupled".into());
+        } else {
+            self.links.push((from, at));
+            self.say("Coupled".into());
+        }
+        self.cues.push((Cue::Place(Block::Anvil), Some(at.as_vec3() + Vec3::splat(0.5))));
         self.start_swing();
         true
     }
@@ -247,6 +433,8 @@ impl Session {
         let survival = self.mode == Mode::Survival;
         let axis = |plus: bool, minus: bool| (plus as i32 - minus as i32) as f32;
         self.chug_wait -= dt;
+        self.ride_turn = 0.0;
+        self.follow_water(dt, terrain);
         for index in 0..self.vehicles.len() {
             let ridden = self.riding == Some(index);
             let vehicle = &mut self.vehicles[index];
@@ -257,8 +445,11 @@ impl Session {
             if !terrain.loaded(vehicle.position.floor().as_ivec3()) {
                 continue;
             }
-            let (throttle, turn) =
-                if ridden { (axis(input.forward, input.back), axis(input.right, input.left)) } else { (0.0, 0.0) };
+            let (throttle, turn) = if ridden && self.passenger.is_none() {
+                (axis(input.forward, input.back), axis(input.right, input.left))
+            } else {
+                (0.0, 0.0)
+            };
             let mut hungry = false;
             if ridden && vehicle.ox && survival && throttle != 0.0 && vehicle.fodder <= 0.0 {
                 if self.burn_one(index, &FODDER) {
@@ -290,6 +481,9 @@ impl Session {
             let engine = vehicle.revs > 0.5;
             // One sound for the pair of oars, and one for a hull slapping down.
             let new = &self.splashes[splashed..];
+            for splash in new {
+                self.ripples.splash(splash);
+            }
             if new.iter().any(|s| s.kind == SplashKind::Oar) {
                 self.cues.push((Cue::Stroke, Some(at)));
             }
@@ -300,7 +494,15 @@ impl Session {
                 self.chug_wait = 0.16;
                 self.cues.push((Cue::Chug, Some(at)));
             }
+            let vehicle = &mut self.vehicles[index];
+            if vehicle.kind.is_boat() {
+                let (half, _) = vehicle.size();
+                let (from, to) = (vehicle.last_position(), vehicle.position);
+                self.ripples.displace(from, to, vehicle.yaw, half * 1.7, half);
+                vehicle.ride(&self.ripples, dt);
+            }
             if ridden {
+                self.ride_turn = vehicle.yaw - yaw;
                 let vehicle = &mut self.vehicles[index];
                 vehicle.fodder = (vehicle.fodder - moved).max(0.0);
                 // The rider's view swings round with it.
@@ -310,8 +512,28 @@ impl Session {
         }
     }
 
+    /// Keeps the wave square on the water the player is at, and moves it on.
+    fn follow_water(&mut self, dt: f32, terrain: &impl Terrain) {
+        let player = self.player.position;
+        let near = self.vehicles.iter().filter(|v| v.kind.is_boat() && v.position.distance(player) < 24.0);
+        let boat =
+            near.min_by(|a, b| a.position.distance_squared(player).total_cmp(&b.position.distance_squared(player)));
+        let at = boat.map_or(player, |v| v.position);
+        if let Some(level) = vehicles::surface_at(at + Vec3::Y * 0.15, terrain) {
+            self.ripples.follow(player, level, dt, terrain);
+            // Someone swimming stirs it too.
+            let moving = self.player.velocity.with_y(0.0).length();
+            if self.riding.is_none() && moving > 1.0 && (player.y - level).abs() < 1.2 {
+                let ahead = self.player.velocity.with_y(0.0) * dt;
+                self.ripples.displace(player - ahead, player, self.player.yaw, 0.45, 0.45);
+            }
+        }
+        self.ripples.step();
+    }
+
     fn seat_rider(&mut self, index: usize) {
-        let seat = self.vehicles[index].seat_point();
+        let vehicle = &self.vehicles[index];
+        let seat = self.passenger.map_or_else(|| vehicle.seat_point(), |p| vehicle.part_point(p));
         let pitch = self.player.pitch;
         // Teleported, so the ride never counts as a fall.
         self.player.teleport(seat - Vec3::Y * 0.6);
@@ -321,6 +543,7 @@ impl Session {
     /// Steps off beside the vehicle, onto dry ground if there is any near.
     pub(super) fn dismount(&mut self, terrain: &impl Terrain) {
         let Some(index) = self.riding.take() else { return };
+        self.passenger = None;
         let Some(vehicle) = self.vehicles.get(index) else { return };
         let (at, forward) = (vehicle.position, vehicle.forward());
         let side = Vec3::new(-forward.z, 0.0, forward.x);

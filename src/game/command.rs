@@ -21,6 +21,12 @@ pub enum Action {
     ThrowSlot(usize),
     ThrowHeld,
     ToggleFlight,
+    /// Buy what is in this place on the stall.
+    Buy(usize),
+    /// Sell from this pack slot.
+    Sell(usize),
+    /// Hand in this job from the board.
+    Deliver(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

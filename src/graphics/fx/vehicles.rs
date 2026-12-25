@@ -1,6 +1,7 @@
 //! The cart and the rowing boat. Built with +x forward, standing on y = 0.
 
 use super::*;
+use crate::game::vehicles;
 use crate::game::vehicles::{Craft, Vehicle};
 
 const PLANK: [u8; 3] = [150, 104, 64];
@@ -39,21 +40,31 @@ pub fn vehicle(out: &mut Vec<FxVertex>, v: &Vehicle, rowed: bool, light: Vec3) {
 /// A machine, block by block: wheels roll, screws spin, engines shake.
 fn built(out: &mut Vec<FxVertex>, at: Mat4, v: &Vehicle, light: Vec3) {
     for (i, part) in v.parts.iter().enumerate() {
-        let centre = at * Mat4::from_translation(part.at);
+        let mut centre = at * Mat4::from_translation(part.at);
+        // Steered wheels and their pivots turn with the wheel.
+        let turned = match part.block.base() {
+            Block::DriveWheel | Block::Pivot => vehicles::steered(v, i),
+            _ => None,
+        };
+        if let Some(way) = turned {
+            let angle = (v.turning * 0.4).clamp(-0.55, 0.55) * way;
+            centre *= Mat4::from_rotation_y(-angle);
+        }
         if !part.block.is_shaped() {
             textured_cube(out, centre, 0.5, light, part.block);
             continue;
         }
-        let moved = match part.block {
+        let moved = match part.block.base() {
             Block::DriveWheel => Mat4::from_rotation_z(-v.travel / 0.48),
             Block::Propeller => Mat4::from_rotation_x(v.spin),
-            Block::Engine => {
+            Block::Engine | Block::EngineCopper | Block::EngineIron => {
                 let shake = (v.spin * 3.0 + i as f32).sin() * 0.012 * v.revs;
                 Mat4::from_translation(Vec3::Y * shake)
             }
             _ => Mat4::IDENTITY,
         };
-        let cell = centre * moved * Mat4::from_translation(Vec3::splat(-0.5));
+        let facing = Mat4::from_rotation_y(-(part.block.quarter() as f32) * std::f32::consts::FRAC_PI_2);
+        let cell = centre * facing * moved * Mat4::from_translation(Vec3::splat(-0.5));
         model::draw_at(out, &block_model(part.block), cell, light);
     }
 }
